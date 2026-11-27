@@ -322,6 +322,26 @@ void TCP::waitTxCallbackDone(void* ctx) {
     }
 }
 
+/* @brief Server side: check that the request of an exchange can still be answered
+ * @param exchangeId The ID the request was received with
+ * @return True if its transaction is open, not answered yet, & its connection alive (the HAL is
+ *         queried outside _txMutex)
+ * @note Client side: true (no server transactions)
+ */
+bool TCP::isExchangeOpen(uint32_t exchangeId) {
+    if (_role != Modbus::SERVER) return true;
+    int socketNum;
+    uint32_t connId;
+    {
+        Lock guard(_txMutex);
+        TransactionCtx* txn = findServerTransaction(exchangeId);
+        if (!txn || txn->responseQueued) return false; // Closed, or already answered
+        socketNum = txn->socketNum;
+        connId = txn->connId;
+    }
+    return _tcpHAL.isConnectionAlive(socketNum, connId);
+}
+
 /* @brief Get the handle of the poll task.
  * @return The handle of the poll task.
  */

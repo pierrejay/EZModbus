@@ -115,6 +115,7 @@ public:
     bool isReady() override;
     void abortCurrentTransaction() override;
     void waitTxCallbackDone(void* ctx) override;
+    bool isExchangeOpen(uint32_t exchangeId) override;
     TaskHandle_t getRxTxTaskHandle();
 
 private:
