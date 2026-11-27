@@ -105,6 +105,8 @@ private:
     Mutex _txMutex; // Protects access to _txBuffer
     TxResultCallback _txResultCallback; // Stores callback to be called with TX result
     void* _txCallbackCtx; // Stores context for TX callback
+    TxResultCallback _txCbFn = nullptr; // TX callback being called (slot already free) & its context,
+    void* _txCbCtx = nullptr;           // under _txMutex
     
     // Data processing
     // _rxEventQueue: UART event queue (only the handle, belongs to HAL layer). The rxTxTask waits
@@ -129,7 +131,6 @@ private:
     void killRxTxTask();
     Result processReceivedFrame(const ByteBuffer& frameBytes);
     Result updateUartIdleDetection();
-    inline void notifyTxResult(ModbusInterface::IInterface::Result res);
 
     // Utility methods for rxTxTask
     Result handleUartEvent(const uart_event_t& event);

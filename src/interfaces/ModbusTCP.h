@@ -123,6 +123,8 @@ private:
     std::array<uint8_t, ModbusCodec::TCP::MAX_FRAME_SIZE> _txBuf;
     ByteBuffer _txBuffer; // Linked to _txBuf
     TxCtx _txCtx; // Stores the current TX data context
+    TxResultCallback _txCbFn = nullptr; // TX callback being called (slot already free) & its context,
+    void* _txCbCtx = nullptr;           // under _txMutex
     Mutex _txMutex; // Protects access to _txBuffer & _txCtx
     Mutex _controlMutex; // Fences abortCurrentTransaction() against destruction (held for a few us only)
 

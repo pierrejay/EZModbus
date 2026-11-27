@@ -1969,36 +1969,52 @@ void test_client_destroyed_while_interface_holds_request() {
     Modbus::Logger::logln();
 }
 
-// Regression: the interface released its TX slot before calling the TX result callback: in
-// between, another task could submit request B, and the result of A (e.g. A dropped after its
-// timeout, or a broadcast sent) was applied by the Client to B. The interface must stay busy
-// until the callback returned: checked from inside the callback, for a failed send (no server)
-// and for a broadcast (transaction ended right after sending).
+// The interface frees its TX slot before calling the TX result callback: a requester that ended
+// its exchange there can send its next frame right away (the result can't be applied to that
+// frame: a requester sends nothing until its result is back). The slot used to stay busy until
+// the callback returned. Checked from inside the callback, for a failed send (no server) and for
+// a broadcast (transaction ended right after sending).
 struct TxCallbackProbe {
-    volatile bool called;
-    volatile bool readyInside;
+    volatile bool called;        // A's TX callback ran
+    volatile bool readyInside;   // Interface ready in it, A's exchange released
+    bool resend;                 // Send B from A's TX callback
+    volatile ModbusInterface::IInterface::Result sendB;
+    volatile bool bCalled;       // B's TX callback ran
+    uint32_t exchangeId;
 };
+static Modbus::Frame txCallbackProbeFrame;
+
+static void txCallbackProbeB(ModbusInterface::IInterface::Result, void* ctx) {
+    auto* probe = static_cast<TxCallbackProbe*>(ctx);
+    rawServerClientIfc.release(probe->exchangeId, false);
+    probe->bCalled = true;
+}
 
 static void txCallbackProbeFn(ModbusInterface::IInterface::Result, void* ctx) {
     auto* probe = static_cast<TxCallbackProbe*>(ctx);
+    rawServerClientIfc.release(probe->exchangeId, false); // Ends its exchange first, like a Client
     probe->readyInside = rawServerClientIfc.isReady();
+    if (probe->resend) {
+        probe->exchangeId = rawServerClientIfc.claimExchange(probe);
+        probe->sendB = rawServerClientIfc.sendFrame(txCallbackProbeFrame, probe->exchangeId, txCallbackProbeB, probe);
+    }
     probe->called = true;
 }
 
-static TxCallbackProbe runTxCallbackProbe(const Modbus::Frame& frame) {
-    TxCallbackProbe probe = { false, false };
-    const uint32_t exchangeId = rawServerClientIfc.claimExchange(&probe); // The probe requests like a Client
-    if (rawServerClientIfc.sendFrame(frame, exchangeId, txCallbackProbeFn, &probe) == ModbusInterface::IInterface::SUCCESS) {
+// The probe is static: a callback may still run if a wait below times out
+static void runTxCallbackProbe(TxCallbackProbe& probe, const Modbus::Frame& frame, bool resend) {
+    probe = { false, false, resend, ModbusInterface::IInterface::NODATA, false, 0 };
+    txCallbackProbeFrame = frame;
+    probe.exchangeId = rawServerClientIfc.claimExchange(&probe); // The probe requests like a Client
+    if (rawServerClientIfc.sendFrame(frame, probe.exchangeId, txCallbackProbeFn, &probe) == ModbusInterface::IInterface::SUCCESS) {
         uint32_t t0 = Modbus::TIME_MS();
-        while (!probe.called && Modbus::TIME_MS() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
+        while ((!probe.called || (resend && !probe.bCalled)) && Modbus::TIME_MS() - t0 < 6000) vTaskDelay(pdMS_TO_TICKS(5));
     }
-    rawServerClientIfc.release(exchangeId, false);
-    return probe;
 }
 
-void test_interface_busy_until_tx_callback_returned() {
+void test_interface_ready_in_tx_callback() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_INTERFACE_BUSY_UNTIL_TX_CALLBACK_RETURNED");
+    Modbus::Logger::logln("TEST_INTERFACE_READY_IN_TX_CALLBACK");
 
     beginRawServerClient();
     Modbus::Frame frame = {
@@ -2012,23 +2028,27 @@ void test_interface_busy_until_tx_callback_returned() {
     frame.data[0] = 0x1234;
 
     // 1) Failed send: nobody listens, the connection is refused
-    TxCallbackProbe failed = runTxCallbackProbe(frame);
+    static TxCallbackProbe failed;
+    runTxCallbackProbe(failed, frame, false);
 
-    // 2) Broadcast sent to a raw server
+    // 2) Broadcast sent to a raw server, and a second one sent from its TX callback
     int listenSock = rawListen(RAW_SERVER_TEST_PORT);
     TEST_ASSERT_TRUE_MESSAGE(listenSock >= 0, "raw server listen failed");
     frame.slaveId = 0;
-    TxCallbackProbe broadcast = runTxCallbackProbe(frame);
+    static TxCallbackProbe broadcast;
+    runTxCallbackProbe(broadcast, frame, true);
     int peer = ::accept(listenSock, nullptr, nullptr);
     closeRawServer(peer, listenSock);
 
     TEST_ASSERT_START();
     TEST_ASSERT_TRUE_MESSAGE(failed.called, "no TX callback for the failed send");
-    TEST_ASSERT_FALSE_MESSAGE(failed.readyInside, "interface ready during the TX callback (failed send)");
+    TEST_ASSERT_TRUE_MESSAGE(failed.readyInside, "interface busy in the TX callback (failed send)");
     TEST_ASSERT_TRUE_MESSAGE(broadcast.called, "no TX callback for the broadcast");
-    TEST_ASSERT_FALSE_MESSAGE(broadcast.readyInside, "interface ready during the TX callback (broadcast)");
+    TEST_ASSERT_TRUE_MESSAGE(broadcast.readyInside, "interface busy in the TX callback (broadcast)");
+    TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, broadcast.sendB, "frame refused from the TX callback");
+    TEST_ASSERT_TRUE_MESSAGE(broadcast.bCalled, "no TX callback for the frame sent from the TX callback");
 
-    Modbus::Logger::logln("TEST_INTERFACE_BUSY_UNTIL_TX_CALLBACK_RETURNED - OK");
+    Modbus::Logger::logln("TEST_INTERFACE_READY_IN_TX_CALLBACK - OK");
     Modbus::Logger::logln();
 }
 
@@ -4066,7 +4086,7 @@ void setup() {
     RUN_TEST(test_client_no_late_write_after_reconnect);
     RUN_TEST(test_client_destroyed_while_interface_holds_request);
     RUN_TEST(test_client_null_exception_response_rejected);
-    RUN_TEST(test_interface_busy_until_tx_callback_returned);
+    RUN_TEST(test_interface_ready_in_tx_callback);
     RUN_TEST(test_server_rx_fragmented_request);
     RUN_TEST(test_server_rx_coalesced_requests);
     RUN_TEST(test_server_rx_truncated_request_closes_connection);

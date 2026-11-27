@@ -266,7 +266,8 @@ bool RTU::isReady() {
 
 /* @brief Wait until no TX result callback registered with a context is pending or running
  * @param ctx The context passed to sendFrame()
- * @note The TX slot holds the callback until it returned (see handleTxRequest())
+ * @note Pending: a frame of ctx in the TX slot. Running: its callback, called once the slot is free
+ *       (see handleTxRequest())
  * @note No wait from the rxTxTask itself (called from a callback)
  */
 void RTU::waitTxCallbackDone(void* ctx) {
@@ -274,7 +275,9 @@ void RTU::waitTxCallbackDone(void* ctx) {
     while (true) {
         {
             Lock guard(_txMutex);
-            if (_txBuffer.size() == 0 || _txCallbackCtx != ctx) return;
+            const bool pending = _txBuffer.size() != 0 && _txCallbackCtx == ctx;
+            const bool running = _txCbFn && _txCbCtx == ctx;
+            if (!pending && !running) return;
         }
         vTaskDelay(1);
     }
@@ -411,12 +414,6 @@ RTU::Result RTU::updateUartIdleDetection() {
  * @param res: The result of the TX operation
  * @note This method calls the TX callback with stored context
  */
-inline void RTU::notifyTxResult(Result res) {
-    if (_txResultCallback) {
-        _txResultCallback(res, _txCallbackCtx);
-    }
-}
-
 /* @brief Handle an UART event
  * @param event: The UART event to handle
  * @return SUCCESS if no critical error occured (buffer filled or event skipped)
@@ -549,12 +546,26 @@ RTU::Result RTU::handleTxRequest() {
         send_res = Error(ERR_SEND_FAILED, "TX request processed but TX buffer was empty");
     }
 
-    notifyTxResult(send_res);
+    // The TX slot is free before the callback: the requester may send its next frame from it. The
+    // result can't be applied to that frame: a requester sends nothing until its result is back.
+    // Destruction waits until the callback returned (_txCbFn/_txCbCtx, see waitTxCallbackDone())
+    TxResultCallback txCallback;
+    void* txCallbackCtx;
     {
-        Lock guard(_txMutex); // Read by waitTxCallbackDone()
+        Lock guard(_txMutex);
+        txCallback = _txResultCallback;
+        txCallbackCtx = _txCallbackCtx;
         _txResultCallback = nullptr;
         _txCallbackCtx = nullptr;
         _txBuffer.clear(); // Safe because it's locked from sendFrame() call until we clear it here
+        _txCbFn = txCallback;
+        _txCbCtx = txCallbackCtx;
+    }
+    if (txCallback) {
+        txCallback(send_res, txCallbackCtx);
+        Lock guard(_txMutex);
+        _txCbFn = nullptr;
+        _txCbCtx = nullptr;
     }
     return send_res;
 }
