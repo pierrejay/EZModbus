@@ -1541,7 +1541,7 @@ void test_bus_kept_by_owner_until_released() {
     Modbus::Frame respB;
     volatile Modbus::Client::Result trackerB = Modbus::Client::NODATA;
     const auto startB = secondClient.sendRequest(reqB, respB, (Modbus::Client::Result*)&trackerB);
-    ezm.releaseTransaction(&secondClient, true);
+    ezm.release(UINT32_MAX, true); // An ID that isn't the active exchange
     const bool readyAfterForeignRelease = ezm.isReady();
 
     // A times out & releases the bus: B gets through
@@ -1604,13 +1604,15 @@ void test_queue_failure_releases_bus() {
     }, nullptr);
     const bool readyAfter = ezm.isReady();
 
-    // Same with a requester sending directly, which doesn't release on failure: the interface
-    // itself must undo its claim
+    // Same with a requester sending directly: it releases its exchange from its TX callback
     static int rawRequester;
     static volatile uint32_t rawCallbacks;
+    static uint32_t rawExchangeId;
     rawCallbacks = 0;
-    const auto rawSend = ezm.sendFrame(req, 0, [](ModbusInterface::IInterface::Result, void*) {
+    rawExchangeId = ezm.claimExchange(&rawRequester);
+    const auto rawSend = ezm.sendFrame(req, rawExchangeId, [](ModbusInterface::IInterface::Result, void*) {
         rawCallbacks = rawCallbacks + 1;
+        ezm.release(rawExchangeId, false);
     }, &rawRequester);
     const bool readyAfterRaw = ezm.isReady();
 
@@ -1971,7 +1973,8 @@ void test_destroy_while_transmitting() {
         .data = {},
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
-    const auto sendRes = ezm.sendFrame(req, 0, nullptr, nullptr);
+    static int requester;
+    const auto sendRes = ezm.sendFrame(req, ezm.claimExchange(&requester), nullptr, nullptr);
     vTaskDelay(pdMS_TO_TICKS(20)); // The interface task is now transmitting
 
     ezm.~RTU();

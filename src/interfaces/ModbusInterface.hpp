@@ -140,9 +140,9 @@ namespace ModbusInterface {
          *       returning when it fails at once, from the interface task otherwise)
          * @note Contract: txCallback returns before the response to this frame is delivered to the
          *       receive callbacks (Client & Bridge drop a response whose request's TX result isn't back)
-         * @note Client side, interfaces tracking the owner (TCP, RTU): a request sent with a ctx makes
-         *       it the owner of the transaction until it calls releaseTransaction(ctx); meanwhile,
-         *       other requesters get ERR_BUSY and don't receive its response
+         * @note Client side, interfaces tracking the exchange (TCP, RTU): the request is sent with the
+         *       ID claimExchange() returned, until release(); meanwhile, other requesters get ERR_BUSY
+         *       and don't receive its response. A frame whose exchange isn't active is refused
          */
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
                                  TxResultCallback txCallback = nullptr, void* ctx = nullptr) = 0;
@@ -152,7 +152,7 @@ namespace ModbusInterface {
          */
         virtual bool isReady() = 0;
         
-        /* @brief Abort current transaction (transport cleanup, called by releaseTransaction())
+        /* @brief Abort current transaction (transport cleanup, called by release())
          * @note Called when a request is given up (timeout, destruction while active)
          * @note Default implementation is no-op for stateless transports
          * @note Contract: short & non-blocking, never calls the application back nor takes its
@@ -160,33 +160,42 @@ namespace ModbusInterface {
          */
         virtual void abortCurrentTransaction() {};
 
-        /* @brief Client side: end of the requester's request
-         * @param ctx The requester (ctx passed to sendFrame())
+        /* @brief Client side: claim the exchange of a request, before sending it
+         * @param ctx The requester (gets the response)
+         * @return The exchange ID to send the request with, 0 if another requester holds the
+         *         interface (ERR_BUSY)
+         * @note Claimed before the requester arms its timeout: a timeout can always release it
+         * @note Interfaces not tracking the exchange (custom ones): a new ID, the interface isn't held
+         */
+        uint32_t claimExchange(void* ctx) {
+            Lock guard(_exchangeMutex);
+            if (_tracksExchange && _exchangeId != 0) return 0;
+            if (++_lastExchangeId == 0) _lastExchangeId = 1; // Wraps around, skipping 0
+            if (_tracksExchange) {
+                _exchangeId = _lastExchangeId;
+                _exchangeCtx = ctx;
+            }
+            return _lastExchangeId;
+        }
+
+        /* @brief Client side: end of the requester's exchange
+         * @param exchangeId The ID claimExchange() returned
          * @param abort True if the request is given up (timeout, destruction while active): what's
          *        left of it (frame not sent yet, response awaited) is aborted before another
-         *        requester can claim the transaction. False once it completed (response, TX failure)
-         * @note Interfaces tracking the owner: no effect unless ctx owns the transaction (a requester
-         *       can't release nor abort another's)
-         * @note Interfaces without owners (custom ones not calling claimTransaction()): only the
-         *       abort, if requested
+         *        requester can claim the interface. False once it completed (response, TX failure)
+         * @note No effect unless exchangeId is the active exchange (a requester can't release nor
+         *       abort another's); interfaces not tracking the exchange: only the abort, if requested
          */
-        void releaseTransaction(void* ctx, bool abort) {
-            if (!_tracksOwner) {
+        void release(uint32_t exchangeId, bool abort) {
+            Lock guard(_exchangeMutex);
+            if (!_tracksExchange) {
                 if (abort) abortCurrentTransaction();
                 return;
             }
-            releaseOwned(ctx, abort);
-        }
-
-        /* @brief Client side: TX result of a request that already ended (e.g. timed out before its
-         *        frame was queued)
-         * @param ctx The requester (ctx passed to sendFrame())
-         * @note If its frame claimed the transaction meanwhile, releases it & aborts what's left (e.g.
-         *       a TCP transaction awaiting the response). No effect otherwise, nor on interfaces without
-         *       owners (their abort came with the end of the request)
-         */
-        void releaseLateClaim(void* ctx) {
-            if (_tracksOwner) releaseOwned(ctx, true);
+            if (exchangeId == 0 || exchangeId != _exchangeId) return;
+            if (abort) abortCurrentTransaction(); // Before another requester can claim
+            _exchangeId = 0;
+            _exchangeCtx = nullptr;
         }
 
         /* @brief Wait until no TX result callback registered with a context is pending or running
@@ -236,14 +245,21 @@ namespace ModbusInterface {
          * @param frame The frame to notify
          * @param exchangeId The exchange the frame belongs to
          * @return The result of the operation
-         * @note Client side: only the owner of the transaction gets the response
+         * @note Client side, interfaces tracking the exchange: only the requester of the active
+         *       exchange gets the response, and only if it belongs to it
          */
         Result notifyCallbacks(const Modbus::Frame& frame, uint32_t exchangeId) {
             Lock guard(_callbackMutex);  // Lock with max timeout
-            void* owner = (_role == Modbus::MASTER) ? currentOwner() : nullptr;
+            const bool toRequester = (_role == Modbus::MASTER && _tracksExchange);
+            void* requester = nullptr;
+            if (toRequester) {
+                Lock exGuard(_exchangeMutex);
+                if (exchangeId == 0 || exchangeId != _exchangeId) return Error(ERR_NO_CALLBACKS, "response to an ended exchange");
+                requester = _exchangeCtx;
+            }
             bool hasCallback = false;
             for (const auto& cb : _rcvCallbacks) {
-                if (cb.fn && (!owner || cb.ctx == owner)) {
+                if (cb.fn && (!toRequester || cb.ctx == requester)) {
                     hasCallback = true;
                     cb.fn(frame, exchangeId, cb.ctx);
                     Modbus::Debug::LOG_MSG("Callback notified");
@@ -268,54 +284,27 @@ namespace ModbusInterface {
 
     protected:
 
-        // Client side transaction owner, for the derived classes that track it (_tracksOwner set in
-        // their constructor). Called from sendFrame() under their TX lock: no other requester can
-        // claim meanwhile, the owner can only release. Lock order: TX lock, owner, abort's own locks.
+        // Client side exchange, for the derived classes that track it (_tracksExchange set in their
+        // constructor). _exchangeMutex is taken last: lock order requester's lock, TX lock, exchange,
+        // abort's own locks.
 
-        /* @brief Check that no other requester owns the transaction
-         * @note A frame sent without ctx (e.g. a forwarded broadcast) needs a free transaction
-         */
-        bool ownedByOther(void* ctx) {
-            Lock guard(_ownerMutex);
-            return _owner && _owner != ctx;
+        /* @brief Check that an exchange ID is the active one (a frame of an ended exchange isn't sent) */
+        bool isActiveExchange(uint32_t exchangeId) {
+            Lock guard(_exchangeMutex);
+            return exchangeId != 0 && exchangeId == _exchangeId;
         }
 
-        /* @brief Claim the transaction for the requester, before queuing its frame
-         * @return True if newly claimed: undo with unclaimTransaction() if the frame isn't queued
-         */
-        bool claimTransaction(void* ctx) {
-            Lock guard(_ownerMutex);
-            if (!ctx || _owner) return false;
-            _owner = ctx;
-            return true;
+        /* @brief The active exchange ID, 0 if none */
+        uint32_t activeExchange() {
+            Lock guard(_exchangeMutex);
+            return _exchangeId;
         }
 
-        void unclaimTransaction(void* ctx) {
-            Lock guard(_ownerMutex);
-            if (_owner == ctx) _owner = nullptr;
-        }
-
-        bool isOwned() {
-            Lock guard(_ownerMutex);
-            return _owner != nullptr;
-        }
-
-        void* currentOwner() {
-            if (!_tracksOwner) return nullptr;
-            Lock guard(_ownerMutex);
-            return _owner;
-        }
-
-        void releaseOwned(void* ctx, bool abort) {
-            Lock guard(_ownerMutex);
-            if (!ctx || _owner != ctx) return;
-            if (abort) abortCurrentTransaction(); // Before another requester can claim
-            _owner = nullptr;
-        }
-
-        bool _tracksOwner = false;
-        void* _owner = nullptr;
-        Mutex _ownerMutex;
+        bool _tracksExchange = false;
+        uint32_t _exchangeId = 0;       // Active exchange, 0 if none
+        void* _exchangeCtx = nullptr;   // Its requester
+        uint32_t _lastExchangeId = 0;   // Last ID given (wraps around, skipping 0)
+        Mutex _exchangeMutex;
 
         // Callback for spontaneous messages & lock to protect against concurrent access
         // (derived interfaces only call them through notifyCallbacks(): removeRcvCallbacks() relies on it)

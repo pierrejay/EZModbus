@@ -237,17 +237,18 @@ namespace ModbusInterface {
 
         virtual Result begin() = 0;
         // Calls txCallback exactly once, before the response is delivered.
-        // Client side: the sending Client (ctx) owns the interface until it releases
-        // it (others get ERR_BUSY & never receive its response)
-        // exchangeId: a response goes back with the ID its request was received with
+        // exchangeId: a request goes with the ID claimExchange() gave, a response
+        // with the ID its request was received with
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
                                  TxResultCallback txCallback = nullptr,
                                  void* ctx = nullptr) = 0;
         virtual bool isReady() = 0;
-        // Owning Client: end of its request (abort = true if it gave up waiting)
-        void releaseTransaction(void* ctx, bool abort);
-        // Owning Client: TX result of a request that already timed out
-        void releaseLateClaim(void* ctx);
+        // Client side: the requester (ctx) holds the interface from the claim until
+        // it releases it (others get ERR_BUSY & never receive its response).
+        // 0 if another requester holds it
+        uint32_t claimExchange(void* ctx);
+        // End of the request (abort = true if it gave up waiting)
+        void release(uint32_t exchangeId, bool abort);
         // Transport cleanup when a request is given up: short, non-blocking
         virtual void abortCurrentTransaction();
         // Waits until no TX callback with this context is pending or running
