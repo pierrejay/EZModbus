@@ -177,7 +177,9 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
 
     // Update TX buffer under critical section (mutex protection)
     do {
-        Lock guard(_txMutex, 0); // try-lock no wait
+        // Client: try-lock. Server: the lock is never held during an I/O nor a callback (see
+        // handleTxRequest()): waiting for it is short, and a response isn't lost to a contention
+        Lock guard(_txMutex, (_role == Modbus::SERVER) ? portMAX_DELAY : 0);
         if (!guard.isLocked() || _txCount >= txCapacity()) {
             failure = ERR_BUSY; failureDesc = "TX already in progress";
             break;
@@ -600,6 +602,11 @@ TCP::Result TCP::handleTxRequest() {
         }
     };
 
+    const uint8_t* payload = nullptr;
+    size_t len = 0;
+    int destSock = -1;
+    uint32_t connId = 0;
+
     // Access TX buffer & metadata under critical section (mutex protection)
     { 
         Lock guard(_txMutex);
@@ -608,9 +615,10 @@ TCP::Result TCP::handleTxRequest() {
         TxSlot& slot = txHead();
 
         // Build the message to send
-        const uint8_t* payload = slot.bytes.data();
-        size_t len = slot.bytes.size();
-        int destSock = slot.ctx.destSock;
+        payload = slot.bytes.data();
+        len = slot.bytes.size();
+        destSock = slot.ctx.destSock;
+        connId = slot.ctx.connId;
 
         // Fetch metadata for processing TX result outside of this scope
         txCallback = slot.ctx.txCallback;
@@ -625,17 +633,21 @@ TCP::Result TCP::handleTxRequest() {
         // Client: (re)connect first, as it may take long. If the request's exchange ended
         // meanwhile (e.g. Client timeout), it must not be sent late: the send is bound to
         // that connection, so that it can't reconnect again after this check.
-        uint32_t connId = slot.ctx.connId;
-        bool connected = !emptySlot && ((_role != Modbus::CLIENT) || _tcpHAL.ensureClientConnected(&connId));
-        aborted = (_role == Modbus::CLIENT) && !isActiveExchange(exchangeId);
-
-        // Send the payload via HAL
-        if (connected && !aborted) {
-            sendMsgRes = _tcpHAL.sendMsg(payload, len, destSock,
-                                      (_role == Modbus::CLIENT) ? &actualSock : nullptr,
-                                      connId, &actualConnId);
+        if (_role == Modbus::CLIENT && !emptySlot) {
+            bool connected = _tcpHAL.ensureClientConnected(&connId);
+            aborted = !isActiveExchange(exchangeId);
+            if (connected && !aborted) {
+                sendMsgRes = _tcpHAL.sendMsg(payload, len, destSock, &actualSock, connId, &actualConnId);
+            }
         }
     } // Mutex released here (end of RAII scope)
+
+    // Server: the response is sent outside the mutex, so that responses to other clients can be
+    // queued meanwhile. Its slot (the oldest) isn't reused nor freed: sendFrame() writes after the
+    // last frame queued, and only this task frees the oldest one (see finish())
+    if (_role == Modbus::SERVER && !emptySlot) {
+        sendMsgRes = _tcpHAL.sendMsg(payload, len, destSock, nullptr, connId, &actualConnId);
+    }
 
     if (emptySlot) {
         finish(ERR_SEND_FAILED);
