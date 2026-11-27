@@ -138,7 +138,9 @@ private:
     Mutex _controlMutex; // Fences abortCurrentTransaction() against destruction (held for a few us only)
 
     // Transaction management
-    TransactionCtx _currentTransaction; // IMPORTANT: must ONLY be written from rxTxTask context!
+    TransactionCtx _currentTransaction; // Client. IMPORTANT: must ONLY be written from rxTxTask context!
+    TransactionCtx _serverTxns[TX_SLOTS]; // Server: one per connection (written by rxTxTask, under _txMutex)
+    uint32_t _lastServerExchangeId = 0;   // Server: last exchange ID given to a request (rxTxTask)
     uint16_t _lastOutgoingTid = 0; // Client TID counter, independent from _currentTransaction (written under _txMutex)
 
     // Data processing
@@ -184,6 +186,9 @@ private:
     uint16_t getNextOutgoingTransactionId();
     bool beginTransaction(int socketNum, uint32_t connId, uint16_t transactionId, uint32_t exchangeId);
     void endTransaction();
+    bool beginServerTransaction(int socketNum, uint32_t connId, uint16_t transactionId, uint32_t& exchangeId);
+    void endServerTransaction(uint32_t exchangeId);
+    TransactionCtx* findServerTransaction(uint32_t exchangeId);
 
     // ===================================================================================
     // TASKS

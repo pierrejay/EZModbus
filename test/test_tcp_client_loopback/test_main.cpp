@@ -2551,7 +2551,9 @@ void test_server_response_not_sent_to_reused_socket() {
 // Regression: the application queued A's response after the safety timeout had elapsed. The
 // timeout closed A's transaction before its response was sent: request B, received meanwhile,
 // was admitted, its response refused (TX slot taken), and sending A's response then closed B's
-// transaction: B never got an answer. A's queued response must end A's transaction itself.
+// transaction: B never got an answer. A's queued response must end A's transaction itself: a
+// request on A's connection received meanwhile gets SLAVE_DEVICE_BUSY. B, on another connection,
+// is served (it used to get SLAVE_DEVICE_BUSY too).
 static constexpr uint32_t QUEUED_RESPONSE_HANDLER_DELAY_MS = ModbusInterface::TCP::TCP_TRANSACTION_SAFETY_TIMEOUT_MS + 300;
 
 void test_server_safety_timeout_spares_queued_response() {
@@ -2580,17 +2582,28 @@ void test_server_safety_timeout_spares_queued_response() {
     setsockopt(sockA, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(sockB, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    // A, then B while A is being processed
+    // A, then B (other connection) & A2 (A's connection) while A is being processed
     uint8_t req[RAW_READ_HR_REQ_SIZE];
     rawBuildReadHrRequest(req, 0x0A01, 1);
     TEST_ASSERT_TRUE(rawSendAll(sockA, req, sizeof(req)));
     vTaskDelay(pdMS_TO_TICKS(100));
     rawBuildReadHrRequest(req, 0x0B01, 2);
     TEST_ASSERT_TRUE(rawSendAll(sockB, req, sizeof(req)));
+    rawBuildReadHrRequest(req, 0x0A02, 2);
+    TEST_ASSERT_TRUE(rawSendAll(sockA, req, sizeof(req)));
 
-    uint8_t respA[RAW_READ_HR_RESP_SIZE];
-    size_t gotA = rawRecvExact(sockA, respA, sizeof(respA));
-    uint8_t respB[9];
+    // A's connection: A2's BUSY (sent at once) & A's response, in any order
+    uint8_t respA[RAW_READ_HR_RESP_SIZE] = {};
+    uint8_t respA2[RAW_READ_HR_RESP_SIZE] = {};
+    size_t gotA = 0, gotA2 = 0;
+    for (int i = 0; i < 2; i++) {
+        uint8_t adu[RAW_READ_HR_RESP_SIZE];
+        size_t len = rawRecvAdu(sockA, adu, sizeof(adu));
+        if (len == 0) break;
+        if (rawTid(adu) == 0x0A02) { memcpy(respA2, adu, len); gotA2 = len; }
+        else { memcpy(respA, adu, len); gotA = len; }
+    }
+    uint8_t respB[RAW_READ_HR_RESP_SIZE];
     size_t gotB = rawRecvExact(sockB, respB, sizeof(respB));
 
     // The server is free again afterwards
@@ -2604,15 +2617,101 @@ void test_server_safety_timeout_spares_queued_response() {
     TEST_ASSERT_EQUAL_MESSAGE(sizeof(respA), gotA, "A not answered");
     TEST_ASSERT_EQUAL_HEX16(0x0A01, rawTid(respA));
     TEST_ASSERT_EQUAL_HEX16(0xAAAA, rawReadHrRespValue(respA));
+    TEST_ASSERT_EQUAL_MESSAGE(9, gotA2, "A2 (A's connection) not answered with an exception");
+    TEST_ASSERT_EQUAL_HEX8(0x83, respA2[7]);
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(Modbus::SLAVE_DEVICE_BUSY, respA2[8], "A's transaction closed before its queued response");
     TEST_ASSERT_EQUAL_MESSAGE(sizeof(respB), gotB, "B not answered");
     TEST_ASSERT_EQUAL_HEX16(0x0B01, rawTid(respB));
-    TEST_ASSERT_EQUAL_HEX8(0x83, respB[7]);
-    TEST_ASSERT_EQUAL_HEX8_MESSAGE(Modbus::SLAVE_DEVICE_BUSY, respB[8], "B should get SLAVE_DEVICE_BUSY");
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x03, respB[7], "B got an exception");
+    TEST_ASSERT_EQUAL_HEX16(0xBBBB, rawReadHrRespValue(respB));
     TEST_ASSERT_EQUAL_MESSAGE(sizeof(respC), gotC, "C not answered");
     TEST_ASSERT_EQUAL_HEX16(0x0C01, rawTid(respC));
     TEST_ASSERT_EQUAL_HEX16(0xBBBB, rawReadHrRespValue(respC));
 
     Modbus::Logger::logln("TEST_SERVER_SAFETY_TIMEOUT_SPARES_QUEUED_RESPONSE - OK");
+    Modbus::Logger::logln();
+}
+
+// Rule: one transaction per connection. Two clients sending the same TID are both served, each
+// with its own response, sent later & in reverse order from another task (like a gateway). A
+// response to a transaction already answered is dropped. The second client used to get BUSY.
+static uint32_t deferredIds[2];
+static uint16_t deferredAddrs[2];
+static std::atomic<uint32_t> deferredCount{0}; // Publishes the entries above to the test task
+
+static Modbus::Frame deferredResponse(uint16_t addr) {
+    Modbus::Frame response;
+    response.clear();
+    response.type = Modbus::RESPONSE;
+    response.fc = Modbus::READ_HOLDING_REGISTERS;
+    response.slaveId = TEST_SLAVE_ID;
+    response.regAddress = addr;
+    response.regCount = 1;
+    response.data[0] = 0xA000 + addr;
+    return response;
+}
+
+void test_server_transactions_per_connection() {
+    Modbus::Logger::logln();
+    Modbus::Logger::logln("TEST_SERVER_TRANSACTIONS_PER_CONNECTION");
+
+    deferredCount.store(0);
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
+        const uint32_t n = deferredCount.load(std::memory_order_relaxed);
+        if (n >= 2) return;
+        deferredIds[n] = exchangeId;
+        deferredAddrs[n] = request.regAddress;
+        deferredCount.store(n + 1, std::memory_order_release);
+    });
+
+    int sockA = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    int sockB = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    TEST_ASSERT_TRUE_MESSAGE(sockA >= 0 && sockB >= 0, "raw connect to server failed");
+    uint8_t req[RAW_READ_HR_REQ_SIZE];
+    rawBuildReadHrRequest(req, 0x1111, 1);
+    TEST_ASSERT_TRUE(rawSendAll(sockA, req, sizeof(req)));
+    vTaskDelay(pdMS_TO_TICKS(50));
+    rawBuildReadHrRequest(req, 0x1111, 2); // Same TID, other connection
+    TEST_ASSERT_TRUE(rawSendAll(sockB, req, sizeof(req)));
+    uint32_t t0 = Modbus::TIME_MS();
+    while (deferredCount.load(std::memory_order_acquire) < 2 && Modbus::TIME_MS() - t0 < 500) vTaskDelay(1);
+    const uint32_t admitted = deferredCount.load(std::memory_order_acquire);
+
+    // Answered from this task, the second request first
+    ModbusInterface::IInterface::Result sendRes[2] = { ModbusInterface::IInterface::NODATA, ModbusInterface::IInterface::NODATA };
+    for (int i = (int)admitted - 1; i >= 0; i--) {
+        sendRes[i] = isolatedServerIf.sendFrame(deferredResponse(deferredAddrs[i]), deferredIds[i], nullptr, nullptr);
+    }
+    uint8_t respA[RAW_READ_HR_RESP_SIZE];
+    uint8_t respB[RAW_READ_HR_RESP_SIZE];
+    size_t gotA = rawRecvExact(sockA, respA, sizeof(respA));
+    size_t gotB = rawRecvExact(sockB, respB, sizeof(respB));
+
+    // A late response to A's transaction, already answered
+    const auto lateRes = (admitted > 0)
+        ? isolatedServerIf.sendFrame(deferredResponse(deferredAddrs[0]), deferredIds[0], nullptr, nullptr)
+        : ModbusInterface::IInterface::NODATA;
+    vTaskDelay(pdMS_TO_TICKS(200));
+    uint8_t extra[RAW_READ_HR_RESP_SIZE];
+    bool lateReceived = ::recv(sockA, extra, sizeof(extra), MSG_DONTWAIT) > 0
+                     || ::recv(sockB, extra, sizeof(extra), MSG_DONTWAIT) > 0;
+    ::close(sockA);
+    ::close(sockB);
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL_MESSAGE(2, admitted, "second connection's request not admitted");
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, sendRes[0]);
+    TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, sendRes[1], "second response refused while the first one was queued");
+    TEST_ASSERT_EQUAL_MESSAGE(sizeof(respA), gotA, "A not answered");
+    TEST_ASSERT_EQUAL_HEX16(0x1111, rawTid(respA));
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(0xA001, rawReadHrRespValue(respA), "A got B's response");
+    TEST_ASSERT_EQUAL_MESSAGE(sizeof(respB), gotB, "B not answered");
+    TEST_ASSERT_EQUAL_HEX16(0x1111, rawTid(respB));
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(0xA002, rawReadHrRespValue(respB), "B got A's response");
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, lateRes, "late response accepted");
+    TEST_ASSERT_FALSE_MESSAGE(lateReceived, "late response sent");
+
+    Modbus::Logger::logln("TEST_SERVER_TRANSACTIONS_PER_CONNECTION - OK");
     Modbus::Logger::logln();
 }
 
@@ -2655,7 +2754,7 @@ void test_server_one_response_per_transaction() {
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "request not answered");
     TEST_ASSERT_EQUAL_HEX16(0xAAAA, rawReadHrRespValue(resp));
-    TEST_ASSERT_NOT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, secondResponseResult, "second response accepted");
+    TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::ERR_SEND_FAILED, secondResponseResult, "second response accepted");
     TEST_ASSERT_FALSE_MESSAGE(secondReceived, "second response sent");
 
     Modbus::Logger::logln("TEST_SERVER_ONE_RESPONSE_PER_TRANSACTION - OK");
@@ -3599,15 +3698,13 @@ void test_response_not_taken_by_request_started_during_delivery() {
     vTaskDelay(pdMS_TO_TICKS(50));
 }
 
-void test_server_busy_exception() {
+// Rule: one transaction per connection. A second client, on its own connection, is served while
+// the first one's request is processed (it used to get SLAVE_DEVICE_BUSY). The refusal of a second
+// request on the same connection is checked by test_server_safety_timeout_clears_idle.
+void test_server_second_connection_served() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_SERVER_BUSY_EXCEPTION");
+    Modbus::Logger::logln("TEST_SERVER_SECOND_CONNECTION_SERVED");
 
-    // -------- Activer slow mode sur le serveur --------
-    extern volatile bool slowMode; // déclarée plus haut
-    slowMode = true;
-
-    // 1) Client principal envoie une requête asynchrone (sera ralentie)
     Modbus::Frame req {
         .type       = Modbus::REQUEST,
         .fc         = Modbus::READ_HOLDING_REGISTERS,
@@ -3617,43 +3714,38 @@ void test_server_busy_exception() {
         .data       = {},
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
-    Modbus::Frame resp1;
-    Modbus::Client::Result tracker = Modbus::Client::NODATA;
-    auto res = client.sendRequest(req, resp1, &tracker);
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res);
 
-    // Laisser un tout petit délai pour s'assurer que la transaction est engagée
-    vTaskDelay(pdMS_TO_TICKS(1));
-
-    // 2) Créer à la volée un second client pour frapper le serveur pendant qu'il est occupé
+    // Second client, connected beforehand (served at once)
     static ModbusHAL::TCP tempHal(LOOPBACK_IP_STR, MODBUS_PORT);
     tempHal.begin();
     static ModbusInterface::TCP tempIfc(tempHal, Modbus::CLIENT);
     tempIfc.begin();
     static Modbus::Client tempClient(tempIfc);
     tempClient.begin();
+    Modbus::Frame warmResp;
+    const auto warmRes = tempClient.sendRequest(req, warmResp, nullptr);
 
-    Modbus::Frame busyResp;
-    res = tempClient.sendRequest(req, busyResp, nullptr); // sync
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res);
-    TEST_ASSERT_EQUAL(Modbus::SLAVE_DEVICE_BUSY, busyResp.exceptionCode);
-
-    // 3) Attendre fin de la première transaction
-    while (tracker == Modbus::Client::NODATA) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Désactiver slow mode
+    // The first client's request is slowed down by the server; the second one is sent meanwhile
+    extern volatile bool slowMode; // déclarée plus haut
+    slowMode = true;
+    Modbus::Frame resp1;
+    Modbus::Client::Result tracker = Modbus::Client::NODATA;
+    const auto res1 = client.sendRequest(req, resp1, &tracker);
+    vTaskDelay(pdMS_TO_TICKS(1));
+    const bool firstPending = (tracker == Modbus::Client::NODATA);
+    Modbus::Frame secondResp;
+    const auto res2 = tempClient.sendRequest(req, secondResp, nullptr); // sync
+    while (tracker == Modbus::Client::NODATA) vTaskDelay(pdMS_TO_TICKS(1));
     slowMode = false;
 
-    // 4) Retenter avec tempClient, doit passer
-    Modbus::Frame okResp;
-    res = tempClient.sendRequest(req, okResp, nullptr);
     TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, okResp.exceptionCode);
+    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, warmRes, "second client not connected beforehand");
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res1);
+    TEST_ASSERT_TRUE_MESSAGE(firstPending, "first request over before the second one was sent");
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res2);
+    TEST_ASSERT_EQUAL_MESSAGE(Modbus::NULL_EXCEPTION, secondResp.exceptionCode, "second connection got an exception");
+    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, tracker, "first request not answered");
+    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, resp1.exceptionCode);
 }
 
 void test_client_reconnect_on_first_request() {
@@ -4145,6 +4237,7 @@ void setup() {
     RUN_TEST(test_server_response_not_sent_to_reused_socket);
     RUN_TEST(test_server_safety_timeout_spares_queued_response);
     RUN_TEST(test_server_one_response_per_transaction);
+    RUN_TEST(test_server_transactions_per_connection);
     RUN_TEST(test_server_rx_reused_socket_mid_frame);
     RUN_TEST(test_hal_rx_notifications_never_block_send);
     RUN_TEST(test_hal_tcp_keepalive);
@@ -4160,7 +4253,7 @@ void setup() {
     RUN_TEST(test_concurrent_calls);
     RUN_TEST(test_back_to_back_high_priority);
     RUN_TEST(test_response_not_taken_by_request_started_during_delivery);
-    RUN_TEST(test_server_busy_exception);
+    RUN_TEST(test_server_second_connection_served);
     RUN_TEST(test_client_reconnect_on_first_request);
 
     // Multi-interface server tests
