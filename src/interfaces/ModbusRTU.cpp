@@ -186,25 +186,27 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
     }
 
     bool replacedByException = false;
+    Result failure = SUCCESS; // Reported through the callback once the mutex is released
+    const char* failureDesc = nullptr;
 
     // Update TX buffer under critical section (mutex protection)
-    {
+    do {
         Lock guard(_txMutex, 0); // try-lock no wait
         if (!guard.isLocked() || _txBuffer.size() != 0) {
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "TX already in progress");
+            failure = ERR_BUSY; failureDesc = "TX already in progress";
+            break;
         }
         
         // Checked again under the mutex: fenced by the destructor
         if (!_isInitialized) {
-            if (txCallback) txCallback(ERR_NOT_INITIALIZED, ctx);
-            return Error(ERR_NOT_INITIALIZED, "RTU interface not initialized");
+            failure = ERR_NOT_INITIALIZED; failureDesc = "RTU interface not initialized";
+            break;
         }
 
         // Master: the bus belongs to the requester of the active exchange
         if (_role == Modbus::MASTER && !isActiveExchange(exchangeId)) {
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "exchange not active (ended, or another requester's)");
+            failure = ERR_BUSY; failureDesc = "exchange not active (ended, or another requester's)";
+            break;
         }
         
         _txResultCallback = txCallback; // Store the callback for rxTxTask
@@ -222,8 +224,8 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
                 _txBuffer.clear();
                 _txResultCallback = nullptr;
                 _txCallbackCtx = nullptr;
-                if (txCallback) txCallback(ERR_INVALID_FRAME, ctx);
-                return Error(ERR_INVALID_FRAME, "encoding failed");
+                failure = ERR_INVALID_FRAME; failureDesc = "encoding failed";
+                break;
             }
             replacedByException = true;
             _txResultCallback = nullptr; // The caller is notified of the encoding failure below, not of the exception TX
@@ -242,11 +244,16 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
             _txBuffer.clear();
             _txResultCallback = nullptr;
             _txCallbackCtx = nullptr;
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "UART event queue full, cannot signal the TX request");
+            failure = ERR_BUSY; failureDesc = "UART event queue full, cannot signal the TX request";
+            break;
         }
-    } // Mutex released here (end of RAII scope)
-    
+    } while (0); // Mutex released here (end of RAII scope)
+
+    // No callback under the mutex: the frame wasn't queued, nothing depends on the order
+    if (failure != SUCCESS) {
+        if (txCallback) txCallback(failure, ctx);
+        return Error(failure, failureDesc);
+    }
     if (replacedByException) {
         if (txCallback) txCallback(ERR_INVALID_FRAME, ctx);
         return Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE");

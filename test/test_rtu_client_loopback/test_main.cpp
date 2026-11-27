@@ -1638,6 +1638,44 @@ void test_queue_failure_releases_bus() {
     Modbus::Logger::logln();
 }
 
+// A synchronous TX failure is reported once the TX lock is released: the requester can send its
+// next frame from that callback. It used to be called under the lock, where that send got ERR_BUSY.
+static uint32_t reentrantExchangeId;
+static volatile ModbusInterface::IInterface::Result reentrantSend;
+static volatile uint32_t reentrantTxResults;
+
+void test_send_from_sync_failure_callback() {
+    Modbus::Logger::logln();
+    Modbus::Logger::logln("TEST_SEND_FROM_SYNC_FAILURE_CALLBACK");
+
+    static int requester;
+    reentrantSend = ModbusInterface::IInterface::NODATA;
+    reentrantTxResults = 0;
+    reentrantExchangeId = ezm.claimExchange(&requester);
+    Modbus::Frame bad = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
+                          .regAddress = READ_HOLDING_ADDR, .regCount = 0, // Invalid: can't be encoded
+                          .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
+    const auto badRes = ezm.sendFrame(bad, reentrantExchangeId, [](ModbusInterface::IInterface::Result, void*) {
+        Modbus::Frame good = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
+                               .regAddress = READ_HOLDING_ADDR, .regCount = 1, .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
+        reentrantSend = ezm.sendFrame(good, reentrantExchangeId, [](ModbusInterface::IInterface::Result, void*) {
+            reentrantTxResults = reentrantTxResults + 1;
+        }, nullptr);
+    }, &requester);
+    uint32_t t0 = Modbus::TIME_MS();
+    while (reentrantTxResults == 0 && Modbus::TIME_MS() - t0 < 500) vTaskDelay(1);
+    vTaskDelay(pdMS_TO_TICKS(50)); // The slave's response
+    ezm.release(reentrantExchangeId, false);
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::ERR_INVALID_FRAME, badRes);
+    TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, reentrantSend, "send refused from a synchronous failure callback");
+    TEST_ASSERT_EQUAL_MESSAGE(1, reentrantTxResults, "TX result of the second frame not delivered once");
+
+    Modbus::Logger::logln("TEST_SEND_FROM_SYNC_FAILURE_CALLBACK - OK");
+    Modbus::Logger::logln();
+}
+
 // -----------------------------------------------------------------------------
 // CALLBACK PATH TESTS (SUCCESS & TIMEOUT)
 // -----------------------------------------------------------------------------
@@ -2157,6 +2195,7 @@ void setup() {
     RUN_TEST(test_concurrent_calls);
     RUN_TEST(test_bus_kept_by_owner_until_released);
     RUN_TEST(test_queue_failure_releases_bus);
+    RUN_TEST(test_send_from_sync_failure_callback);
 
     // Helper template tests
     RUN_TEST(test_helper_read_uint16_holding_registers);

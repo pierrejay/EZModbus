@@ -168,35 +168,37 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
     }
 
     bool replacedByException = false;
+    Result failure = SUCCESS; // Reported through the callback once the mutex is released
+    const char* failureDesc = nullptr;
 
     // Update TX buffer under critical section (mutex protection)
-    {
+    do {
         Lock guard(_txMutex, 0); // try-lock no wait
         if (!guard.isLocked() || _txBuffer.size() != 0) {
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "TX already in progress");
+            failure = ERR_BUSY; failureDesc = "TX already in progress";
+            break;
         }
 
         // Checked again under the mutex: fenced by the destructor
         if (!_isInitialized) {
-            if (txCallback) txCallback(ERR_NOT_INITIALIZED, ctx);
-            return Error(ERR_NOT_INITIALIZED, "TCP interface not initialized");
+            failure = ERR_NOT_INITIALIZED; failureDesc = "TCP interface not initialized";
+            break;
         }
 
         if (_role == Modbus::CLIENT && !isActiveExchange(exchangeId)) {
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "exchange not active (ended, or another requester's)");
+            failure = ERR_BUSY; failureDesc = "exchange not active (ended, or another requester's)";
+            break;
         }
 
         // Client: one transaction at a time, whoever sends (it would be sent, then fail to begin)
         if (_role == Modbus::CLIENT && _currentTransaction.active) {
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "transaction in progress");
+            failure = ERR_BUSY; failureDesc = "transaction in progress";
+            break;
         }
 
         if (_role == Modbus::SERVER && (!_currentTransaction.active || _currentTransaction.socketNum == -1)) {
-            if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
-            return Error(ERR_SEND_FAILED, "Server not in transaction");
+            failure = ERR_SEND_FAILED; failureDesc = "Server not in transaction";
+            break;
         }
 
         uint16_t mbapTid = (_role == Modbus::CLIENT) ? getNextOutgoingTransactionId() : _currentTransaction.tid;
@@ -208,8 +210,8 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
             if (_role != Modbus::SERVER || frame.type != Modbus::RESPONSE ||
                 !ModbusCodec::TCP::buildException(mbapTid, frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, _txBuffer)) {
                 _txBuffer.clear();
-                if (txCallback) txCallback(ERR_INVALID_FRAME, ctx);
-                return Error(ERR_INVALID_FRAME, "encoding failed");
+                failure = ERR_INVALID_FRAME; failureDesc = "encoding failed";
+                break;
             }
             replacedByException = true;
         }
@@ -229,11 +231,16 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
         if(xQueueSend(_txRequestQueue, &signalPtr, 0) != pdTRUE) {
             _txBuffer.clear();
             _txCtx.clear();
-            if (txCallback) txCallback(ERR_BUSY, ctx);
-            return Error(ERR_BUSY, "TX queue full");
+            failure = ERR_BUSY; failureDesc = "TX queue full";
+            break;
         }
-    } // Mutex released here (end of RAII scope)
+    } while (0); // Mutex released here (end of RAII scope)
 
+    // No callback under the mutex: the frame wasn't queued, nothing depends on the order
+    if (failure != SUCCESS) {
+        if (txCallback) txCallback(failure, ctx);
+        return Error(failure, failureDesc);
+    }
     if (replacedByException) {
         if (txCallback) txCallback(ERR_INVALID_FRAME, ctx);
         return Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE");
