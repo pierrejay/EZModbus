@@ -2616,6 +2616,52 @@ void test_server_safety_timeout_spares_queued_response() {
     Modbus::Logger::logln();
 }
 
+// Rule: one response per transaction. An application answering twice (e.g. two receive callbacks
+// on the same server interface) gets its second response refused: the client receives one only.
+static volatile ModbusInterface::IInterface::Result secondResponseResult;
+
+void test_server_one_response_per_transaction() {
+    Modbus::Logger::logln();
+    Modbus::Logger::logln("TEST_SERVER_ONE_RESPONSE_PER_TRANSACTION");
+
+    secondResponseResult = ModbusInterface::IInterface::NODATA;
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
+        Modbus::Frame response;
+        response.clear();
+        response.type = Modbus::RESPONSE;
+        response.fc = request.fc;
+        response.slaveId = request.slaveId;
+        response.regAddress = request.regAddress;
+        response.regCount = 1;
+        response.data[0] = 0xAAAA;
+        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        response.data[0] = 0xBBBB;
+        secondResponseResult = isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+    });
+
+    int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    TEST_ASSERT_TRUE_MESSAGE(sock >= 0, "raw connect to server failed");
+
+    uint8_t req[RAW_READ_HR_REQ_SIZE];
+    rawBuildReadHrRequest(req, 0x0F31, 0);
+    TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
+    uint8_t resp[RAW_READ_HR_RESP_SIZE];
+    size_t got = rawRecvExact(sock, resp, sizeof(resp));
+    vTaskDelay(pdMS_TO_TICKS(200));
+    uint8_t extra[RAW_READ_HR_RESP_SIZE];
+    bool secondReceived = ::recv(sock, extra, sizeof(extra), MSG_DONTWAIT) > 0;
+    ::close(sock);
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "request not answered");
+    TEST_ASSERT_EQUAL_HEX16(0xAAAA, rawReadHrRespValue(resp));
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, secondResponseResult, "second response accepted");
+    TEST_ASSERT_FALSE_MESSAGE(secondReceived, "second response sent");
+
+    Modbus::Logger::logln("TEST_SERVER_ONE_RESPONSE_PER_TRANSACTION - OK");
+    Modbus::Logger::logln();
+}
+
 // Regression: while assembling a frame, the interface only checked the connection after
 // reading. When client A disconnected mid-frame and client B got the same socket number,
 // B's first bytes were read then dropped: the rest of B's frame was taken for a header,
@@ -4098,6 +4144,7 @@ void setup() {
     RUN_TEST(test_server_unanswered_unit_id_0_ends_transaction);
     RUN_TEST(test_server_response_not_sent_to_reused_socket);
     RUN_TEST(test_server_safety_timeout_spares_queued_response);
+    RUN_TEST(test_server_one_response_per_transaction);
     RUN_TEST(test_server_rx_reused_socket_mid_frame);
     RUN_TEST(test_hal_rx_notifications_never_block_send);
     RUN_TEST(test_hal_tcp_keepalive);
