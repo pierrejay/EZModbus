@@ -2715,6 +2715,64 @@ void test_server_transactions_per_connection() {
     Modbus::Logger::logln();
 }
 
+// Rule: a client gone in the middle of its transaction doesn't hold an entry. All the transactions
+// are in use by unanswered requests; one client leaves, a new one connects: it's served at once
+// (it used to get BUSY until the safety timeout). The HAL accepts this connection: its own limit
+// is the number of sockets, not of transactions. All within the safety timeout.
+static std::atomic<uint32_t> purgeAdmitted{0};
+
+void test_server_closed_connection_purged() {
+    Modbus::Logger::logln();
+    Modbus::Logger::logln("TEST_SERVER_CLOSED_CONNECTION_PURGED");
+
+    purgeAdmitted.store(0);
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
+        if (request.regAddress != 9) { // Unanswered: the transaction stays open
+            purgeAdmitted.fetch_add(1);
+            return;
+        }
+        isolatedServerIf.sendFrame(deferredResponse(9), exchangeId, nullptr, nullptr);
+    });
+
+    constexpr size_t N = ModbusInterface::TCP::TX_SLOTS;
+    int socks[N];
+    uint8_t req[RAW_READ_HR_REQ_SIZE];
+    bool sent = true;
+    for (size_t i = 0; i < N; i++) {
+        socks[i] = rawConnect(ISOLATED_SERVER_TEST_PORT);
+        rawBuildReadHrRequest(req, (uint16_t)(0x2200 + i), 1);
+        sent = sent && socks[i] >= 0 && rawSendAll(socks[i], req, sizeof(req));
+    }
+    uint32_t t0 = Modbus::TIME_MS();
+    while (purgeAdmitted.load() < N && Modbus::TIME_MS() - t0 < 1000) vTaskDelay(pdMS_TO_TICKS(5));
+    const uint32_t admitted = purgeAdmitted.load(); // All the transactions in use
+    ::close(socks[0]);
+    socks[0] = -1;
+    t0 = Modbus::TIME_MS(); // The HAL closes its socket
+    while (isolatedServerHal.getActiveSocketCount() != N - 1 && Modbus::TIME_MS() - t0 < 1000) vTaskDelay(pdMS_TO_TICKS(5));
+    const size_t socketsAfterClose = isolatedServerHal.getActiveSocketCount();
+
+    int sockNew = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    rawBuildReadHrRequest(req, 0x22FF, 9);
+    uint8_t resp[RAW_READ_HR_RESP_SIZE];
+    size_t got = (sockNew >= 0 && rawSendAll(sockNew, req, sizeof(req))) ? rawRecvAdu(sockNew, resp, sizeof(resp)) : 0;
+    if (sockNew >= 0) ::close(sockNew);
+    for (size_t i = 1; i < N; i++) if (socks[i] >= 0) ::close(socks[i]);
+    vTaskDelay(pdMS_TO_TICKS(300)); // Their transactions are purged by the next test's first request
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_TRUE_MESSAGE(sent, "raw connect or send failed");
+    TEST_ASSERT_EQUAL_MESSAGE(N, admitted, "not all the transactions in use");
+    TEST_ASSERT_EQUAL_MESSAGE(N - 1, socketsAfterClose, "the HAL didn't close the socket of the client gone");
+    TEST_ASSERT_TRUE_MESSAGE(sockNew >= 0, "new client not accepted");
+    TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "new client not served (BUSY?)");
+    TEST_ASSERT_EQUAL_HEX16(0x22FF, rawTid(resp));
+    TEST_ASSERT_EQUAL_HEX16(0xA009, rawReadHrRespValue(resp));
+
+    Modbus::Logger::logln("TEST_SERVER_CLOSED_CONNECTION_PURGED - OK");
+    Modbus::Logger::logln();
+}
+
 // Rule: one response per transaction. An application answering twice (e.g. two receive callbacks
 // on the same server interface) gets its second response refused: the client receives one only.
 static volatile ModbusInterface::IInterface::Result secondResponseResult;
@@ -4238,6 +4296,7 @@ void setup() {
     RUN_TEST(test_server_safety_timeout_spares_queued_response);
     RUN_TEST(test_server_one_response_per_transaction);
     RUN_TEST(test_server_transactions_per_connection);
+    RUN_TEST(test_server_closed_connection_purged);
     RUN_TEST(test_server_rx_reused_socket_mid_frame);
     RUN_TEST(test_hal_rx_notifications_never_block_send);
     RUN_TEST(test_hal_tcp_keepalive);

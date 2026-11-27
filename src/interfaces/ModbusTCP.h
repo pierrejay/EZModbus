@@ -188,6 +188,7 @@ private:
     void endTransaction();
     bool beginServerTransaction(int socketNum, uint32_t connId, uint16_t transactionId, uint32_t& exchangeId);
     void endServerTransaction(uint32_t exchangeId);
+    void purgeClosedConnections();
     TransactionCtx* findServerTransaction(uint32_t exchangeId);
 
     // ===================================================================================
