@@ -753,6 +753,7 @@ bool TCP::beginTransaction(int socketNum, uint32_t connId, uint16_t transactionI
  * @note IMPORTANT: must ONLY be called from rxTxTask context!
  */
 bool TCP::beginServerTransaction(int socketNum, uint32_t connId, uint16_t transactionId, uint32_t& exchangeId) {
+    purgeClosedConnections();
     Lock guard(_txMutex); // sendFrame() reads the transactions under it
     TransactionCtx* freeTxn = nullptr;
     for (auto& txn : _serverTxns) {
@@ -771,6 +772,35 @@ bool TCP::beginServerTransaction(int socketNum, uint32_t connId, uint16_t transa
     freeTxn->set(socketNum, connId, transactionId, exchangeId);
     Modbus::Debug::LOG_MSGF("Transaction started on socket: %d with TID: %d", socketNum, transactionId);
     return true;
+}
+
+/* @brief Server: free the transactions of connections closed meanwhile
+ * @note The HAL closes a connection without telling the interface: without this, its transaction
+ *       would hold an entry until the safety timeout, and a new client would get BUSY
+ * @note The HAL is queried outside _txMutex (its lock may be held during a send); an entry is
+ *       freed only if it's still the one seen dead, without a response queued (that response
+ *       ends it, sent or not)
+ * @note IMPORTANT: must ONLY be called from rxTxTask context!
+ */
+void TCP::purgeClosedConnections() {
+    struct OpenTxn { uint32_t exchangeId; int socketNum; uint32_t connId; };
+    OpenTxn open[TX_SLOTS];
+    size_t count = 0;
+    {
+        Lock guard(_txMutex);
+        for (const auto& txn : _serverTxns) {
+            if (txn.active && !txn.responseQueued) open[count++] = { txn.exchangeId, txn.socketNum, txn.connId };
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (_tcpHAL.isConnectionAlive(open[i].socketNum, open[i].connId)) continue;
+        Lock guard(_txMutex);
+        TransactionCtx* txn = findServerTransaction(open[i].exchangeId);
+        if (txn && !txn->responseQueued) {
+            Modbus::Debug::LOG_MSGF("Connection closed on socket %d, ending its transaction (TID: %d)", txn->socketNum, txn->tid);
+            txn->clear();
+        }
+    }
 }
 
 /* @brief Server: close the transaction of an exchange, if still open
