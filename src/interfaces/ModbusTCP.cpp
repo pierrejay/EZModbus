@@ -273,7 +273,8 @@ void TCP::abortCurrentTransaction() {
 
 /* @brief Wait until no TX result callback registered with a context is pending or running
  * @param ctx The context passed to sendFrame()
- * @note The TX slot holds the callback until it returned (see handleTxRequest())
+ * @note Pending: a frame of ctx in the TX slot. Running: its callback, called once the slot is free
+ *       (see handleTxRequest())
  * @note No wait from the rxTxTask itself (called from a callback)
  */
 void TCP::waitTxCallbackDone(void* ctx) {
@@ -281,7 +282,9 @@ void TCP::waitTxCallbackDone(void* ctx) {
     while (true) {
         {
             Lock guard(_txMutex);
-            if (_txBuffer.size() == 0 || _txCtx.ctx != ctx) return;
+            const bool pending = _txBuffer.size() != 0 && _txCtx.ctx == ctx;
+            const bool running = _txCbFn && _txCbCtx == ctx;
+            if (!pending && !running) return;
         }
         vTaskDelay(1);
     }
@@ -558,13 +561,26 @@ TCP::Result TCP::handleTxRequest() {
     bool isBroadcast = false;
     bool sendMsgRes = false;
     bool aborted = false;
+    bool emptySlot = false;
 
-    // The TX slot stays busy until the TX callback returned (called outside the mutex): otherwise
-    // another request could be queued meanwhile, and this result be applied to it
-    struct TxSlotRelease {
-        TCP* tcp;
-        ~TxSlotRelease() { Lock guard(tcp->_txMutex); tcp->_txBuffer.clear(); tcp->_txCtx.clear(); }
-    } txSlotRelease{this};
+    // The TX slot is freed before the TX callback: the requester may send its next frame from it.
+    // The result can't be applied to that frame: a requester sends nothing until its result is
+    // back. Destruction waits until the callback returned (_txCbFn/_txCbCtx, see waitTxCallbackDone())
+    auto finish = [&](Result result) {
+        {
+            Lock guard(_txMutex);
+            _txBuffer.clear();
+            _txCtx.clear();
+            _txCbFn = txCallback;
+            _txCbCtx = ctx;
+        }
+        if (txCallback) {
+            txCallback(result, ctx);
+            Lock guard(_txMutex);
+            _txCbFn = nullptr;
+            _txCbCtx = nullptr;
+        }
+    };
 
     // Access TX buffer & metadata under critical section (mutex protection)
     { 
@@ -582,22 +598,14 @@ TCP::Result TCP::handleTxRequest() {
         exchangeId = _txCtx.exchangeId;
         isBroadcast = _txCtx.isBroadcast;
 
-        if (len == 0) {
-            // No data to send – this should not happen
-            _txBuffer.clear();
-            _txCtx.clear();
-            // Notify outside mutex
-            if (txCallback) {
-                txCallback(ERR_SEND_FAILED, ctx);
-            }
-            return Error(ERR_SEND_FAILED, "no data to send");
-        }
+        // No data to send – this should not happen (notified outside the mutex)
+        emptySlot = (len == 0);
 
         // Client: (re)connect first, as it may take long. If the request's exchange ended
         // meanwhile (e.g. Client timeout), it must not be sent late: the send is bound to
         // that connection, so that it can't reconnect again after this check.
         uint32_t connId = _txCtx.connId;
-        bool connected = (_role != Modbus::CLIENT) || _tcpHAL.ensureClientConnected(&connId);
+        bool connected = !emptySlot && ((_role != Modbus::CLIENT) || _tcpHAL.ensureClientConnected(&connId));
         aborted = (_role == Modbus::CLIENT) && !isActiveExchange(exchangeId);
 
         // Send the payload via HAL
@@ -608,13 +616,18 @@ TCP::Result TCP::handleTxRequest() {
         }
     } // Mutex released here (end of RAII scope)
 
+    if (emptySlot) {
+        finish(ERR_SEND_FAILED);
+        return Error(ERR_SEND_FAILED, "no data to send");
+    }
+
     if (!sendMsgRes) {
         // For server role, we must end the transaction even if send fails
         // to avoid getting stuck in "busy" state
         if (_role == Modbus::SERVER) {
             endTransaction();
         }
-        if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
+        finish(ERR_SEND_FAILED);
         if (aborted) return Error(ERR_SEND_FAILED, "request aborted before sending");
         return Error(ERR_SEND_FAILED, "HAL returned failure to send message");
     }
@@ -622,12 +635,12 @@ TCP::Result TCP::handleTxRequest() {
     if (_role == Modbus::CLIENT && !isBroadcast) {
         // Check if HAL returned a valid socket
         if (actualSock == -1) {
-            if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
+            finish(ERR_SEND_FAILED);
             return Error(ERR_SEND_FAILED, "invalid current socket returned by HAL");
         }
-        // Start the transaction
+        // Start the transaction (before the slot is freed: no other frame can be sent meanwhile)
         if (!beginTransaction(actualSock, actualConnId, tid, exchangeId)) {
-            if (txCallback) txCallback(ERR_BUSY, ctx);
+            finish(ERR_BUSY);
             return Error(ERR_BUSY, "cannot start transaction");
         }
     } else {
@@ -635,7 +648,7 @@ TCP::Result TCP::handleTxRequest() {
         endTransaction();
     }
 
-    if (txCallback) txCallback(SUCCESS, ctx);
+    finish(SUCCESS);
     return Success();
 }
 

@@ -1581,7 +1581,7 @@ void test_queue_failure_releases_bus() {
 
     // Hold the interface task while it waits for events. The bus is idle and nothing is being
     // sent: it can only wake up on its queue timeout, a path that takes no lock. Checked anyway
-    // once suspended: the interface must be free (TX slot & owner), otherwise the test gives up.
+    // once suspended: the interface must be free (TX slot & exchange), otherwise the test gives up.
     const UBaseType_t testPriority = uxTaskPriorityGet(nullptr);
     vTaskPrioritySet(nullptr, tskIDLE_PRIORITY);
     for (int i = 0; i < 100 && eTaskGetState(ifTask) != eBlocked; i++) vTaskDelay(1);
