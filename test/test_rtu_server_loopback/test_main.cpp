@@ -1999,7 +1999,7 @@ void test_unencodable_response_exception() {
 
     static bool callbackSet = false;
     if (!callbackSet) {
-        rtu.setRcvCallback([](const Modbus::Frame& request, void* /*ctx*/) {
+        rtu.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void* /*ctx*/) {
             if (request.slaveId != 9) return;
             Modbus::Frame response;
             response.clear();
@@ -2008,7 +2008,7 @@ void test_unencodable_response_exception() {
             response.slaveId = request.slaveId;
             response.regAddress = request.regAddress;
             response.regCount = 0; // Invalid: can't be encoded
-            rtu.sendFrame(response, nullptr, nullptr);
+            rtu.sendFrame(response, exchangeId, nullptr, nullptr);
         }, nullptr);
         callbackSet = true;
     }

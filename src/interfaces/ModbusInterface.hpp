@@ -15,10 +15,11 @@ namespace ModbusInterface {
 
     /* @brief Receive callback type (function ptr + context to avoid dynamic allocations)
      * @param frame The frame to process
+     * @param exchangeId The exchange the frame belongs to (pass it back with the response to a request)
      * @param ctx   User context pointer (passed back as-is)
      * @note Validity of the frame is guaranteed ONLY until the callback returns
      */
-    using RcvCallbackFn = void (*)(const Modbus::Frame& frame, void* ctx);
+    using RcvCallbackFn = void (*)(const Modbus::Frame& frame, uint32_t exchangeId, void* ctx);
     struct RcvCallback {
         RcvCallbackFn fn = nullptr;
         void* ctx = nullptr;
@@ -130,6 +131,8 @@ namespace ModbusInterface {
 
         /* @brief Send a frame with TX callback
          * @param frame The frame to send
+         * @param exchangeId The exchange the frame belongs to (a response: the ID its request was
+         *        received with)
          * @param txCallback Callback to call when TX completes (optional)
          * @param ctx Internal context pointer passed to callback (optional)
          * @return The result of the operation
@@ -141,7 +144,7 @@ namespace ModbusInterface {
          *       it the owner of the transaction until it calls releaseTransaction(ctx); meanwhile,
          *       other requesters get ERR_BUSY and don't receive its response
          */
-        virtual Result sendFrame(const Modbus::Frame& frame, 
+        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
                                  TxResultCallback txCallback = nullptr, void* ctx = nullptr) = 0;
 
         /* @brief Check if the interface is ready to transmit a frame
@@ -231,17 +234,18 @@ namespace ModbusInterface {
 
         /* @brief Notify all callbacks for a spontaneous message
          * @param frame The frame to notify
+         * @param exchangeId The exchange the frame belongs to
          * @return The result of the operation
          * @note Client side: only the owner of the transaction gets the response
          */
-        Result notifyCallbacks(const Modbus::Frame& frame) {
+        Result notifyCallbacks(const Modbus::Frame& frame, uint32_t exchangeId) {
             Lock guard(_callbackMutex);  // Lock with max timeout
             void* owner = (_role == Modbus::MASTER) ? currentOwner() : nullptr;
             bool hasCallback = false;
             for (const auto& cb : _rcvCallbacks) {
                 if (cb.fn && (!owner || cb.ctx == owner)) {
                     hasCallback = true;
-                    cb.fn(frame, cb.ctx);
+                    cb.fn(frame, exchangeId, cb.ctx);
                     Modbus::Debug::LOG_MSG("Callback notified");
                 }
             }

@@ -114,7 +114,7 @@ Server::Result Server::begin() {
         }
 
         // Build secure callback with interface identification
-        auto rcvCb = [](const Modbus::Frame& frame, void* ctx) {
+        auto rcvCb = [](const Modbus::Frame& frame, uint32_t exchangeId, void* ctx) {
             // Defensive: validate context
             if (!ctx) {
                 Modbus::Debug::LOG_MSG("ERROR: null context in receive callback");
@@ -131,7 +131,7 @@ Server::Result Server::begin() {
 
             Modbus::Debug::LOG_MSG("Received request from interface");
             // Route to handleRequest with proper source interface
-            callbackCtx->server->handleRequest(frame, *callbackCtx->sourceInterface);
+            callbackCtx->server->handleRequest(frame, exchangeId, *callbackCtx->sourceInterface);
         };
 
         auto setRcvCbRes = _interfaces[i]->setRcvCallback(rcvCb, &_rcvCbContexts[i]);
@@ -188,9 +188,10 @@ bool Server::isBusy() {
 
 /* @brief Process a Modbus request
  * @param request The request to process
+ * @param exchangeId The exchange the request was received with (answered with it)
  * @return The result of the request
  */
-Server::Result Server::handleRequest(const Modbus::Frame& request,
+Server::Result Server::handleRequest(const Modbus::Frame& request, uint32_t exchangeId,
                                      ModbusInterface::IInterface& sourceInterface) {
     if (!_isInitialized) {
         return Error(Server::ERR_NOT_INITIALIZED, "server not initialized");
@@ -287,7 +288,7 @@ Server::Result Server::handleRequest(const Modbus::Frame& request,
 
     // Single send point, outside critical section
     if (shouldReply) {
-        Server::Result txRes = sendResponse(response, sourceInterface);
+        Server::Result txRes = sendResponse(response, exchangeId, sourceInterface);
         // Prioritize transmission error if it exists
         if (txRes != SUCCESS) {
             finalRes = txRes; // sendResponse already logged the failure
@@ -603,8 +604,9 @@ Server::Result Server::handleWrite(const Modbus::Frame& request, Modbus::Frame& 
     return Success();
 }
 
-Server::Result Server::sendResponse(const Modbus::Frame& response, ModbusInterface::IInterface& targetInterface) {
-    auto sendResult = targetInterface.sendFrame(response, nullptr, nullptr);
+Server::Result Server::sendResponse(const Modbus::Frame& response, uint32_t exchangeId,
+                                    ModbusInterface::IInterface& targetInterface) {
+    auto sendResult = targetInterface.sendFrame(response, exchangeId, nullptr, nullptr);
     if (sendResult != ModbusInterface::IInterface::SUCCESS) {
         return Error(Server::ERR_RSP_TX_FAILED);
     }

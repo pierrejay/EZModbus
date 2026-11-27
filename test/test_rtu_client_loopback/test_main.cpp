@@ -1609,7 +1609,7 @@ void test_queue_failure_releases_bus() {
     static int rawRequester;
     static volatile uint32_t rawCallbacks;
     rawCallbacks = 0;
-    const auto rawSend = ezm.sendFrame(req, [](ModbusInterface::IInterface::Result, void*) {
+    const auto rawSend = ezm.sendFrame(req, 0, [](ModbusInterface::IInterface::Result, void*) {
         rawCallbacks = rawCallbacks + 1;
     }, &rawRequester);
     const bool readyAfterRaw = ezm.isReady();
@@ -1971,7 +1971,7 @@ void test_destroy_while_transmitting() {
         .data = {},
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
-    const auto sendRes = ezm.sendFrame(req, nullptr, nullptr);
+    const auto sendRes = ezm.sendFrame(req, 0, nullptr, nullptr);
     vTaskDelay(pdMS_TO_TICKS(20)); // The interface task is now transmitting
 
     ezm.~RTU();

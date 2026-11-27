@@ -276,7 +276,7 @@ Client::Result Client::begin() {
         return Error(ERR_INIT_FAILED, "interface init failed");
     }
 
-    auto rcvCb = [](const Modbus::Frame& frame, void* ctx) {
+    auto rcvCb = [](const Modbus::Frame& frame, uint32_t /*exchangeId*/, void* ctx) {
         static_cast<Client*>(ctx)->handleResponse(frame);
     };
 
@@ -344,7 +344,7 @@ Client::Result Client::sendRequest(const Modbus::Frame& request,
     }
 
     // A failure is reported through the TX callback (synchronously or not), which ends the request
-    bool sent = _interface.sendFrame(request, staticHandleTxResult, this) == ModbusInterface::IInterface::SUCCESS;
+    bool sent = _interface.sendFrame(request, 0, staticHandleTxResult, this) == ModbusInterface::IInterface::SUCCESS;
 
     // ---------- Asynchronous mode (userTracker != nullptr) ----------
     if (userTracker) {
@@ -395,7 +395,7 @@ Client::Result Client::sendRequest(const Modbus::Frame& request,
     }
 
     // A failure is reported through the TX callback (synchronously or not), which ends the request
-    if (_interface.sendFrame(request, staticHandleTxResult, this) != ModbusInterface::IInterface::SUCCESS) {
+    if (_interface.sendFrame(request, 0, staticHandleTxResult, this) != ModbusInterface::IInterface::SUCCESS) {
         return Error(ERR_TX_FAILED);
     }
     return Success();

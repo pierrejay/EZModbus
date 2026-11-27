@@ -207,7 +207,7 @@ namespace ModbusHAL {
 
 ```cpp
 namespace ModbusInterface {
-    using RcvCallbackFn = void (*)(const Modbus::Frame& frame, void* ctx);
+    using RcvCallbackFn = void (*)(const Modbus::Frame& frame, uint32_t exchangeId, void* ctx);
 
     class IInterface {
     public:
@@ -239,7 +239,8 @@ namespace ModbusInterface {
         // Calls txCallback exactly once, before the response is delivered.
         // Client side: the sending Client (ctx) owns the interface until it releases
         // it (others get ERR_BUSY & never receive its response)
-        virtual Result sendFrame(const Modbus::Frame& frame,
+        // exchangeId: a response goes back with the ID its request was received with
+        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
                                  TxResultCallback txCallback = nullptr,
                                  void* ctx = nullptr) = 0;
         virtual bool isReady() = 0;
