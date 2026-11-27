@@ -1265,6 +1265,7 @@ struct ControlledMaster : public DummyMaster {
     void* heldTxCtx = nullptr;
     Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
         if (!holdTx) return DummyMaster::sendFrame(frame, exchangeId, txCallback, ctx);
+        lastSentExchangeId = exchangeId;
         heldTxCallback = txCallback;
         heldTxCtx = ctx;
         return SUCCESS;
@@ -1992,8 +1993,8 @@ void test_bridge_timer_command_failure() {
 // Regression: the TX result of a request that already timed out closed the request forwarded
 // meanwhile (it closed "the pending request", whichever it was): B was sent, then answered
 // GATEWAY_PATH_UNAVAILABLE because of A, and B's response was dropped. A request arriving while
-// the previous TX result is missing is now answered SLAVE_DEVICE_BUSY, like a requester the
-// bridge can't serve yet.
+// the previous TX result is missing waits in the queue (it got SLAVE_DEVICE_BUSY before the
+// queue), A's timeout included: A's late TX result lets it go.
 void test_bridge_late_tx_result_spares_next() {
     static ModbusInterface::Dummy slaveSide;
     controlledMaster.reset();
@@ -2003,27 +2004,24 @@ void test_bridge_late_tx_result_spares_next() {
     auto* bridge = new (storage) Modbus::Bridge(controlledMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
     TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
 
-    // A forwarded, its TX result held, then it times out
+    // A forwarded, its TX result held; B (another address) queued behind it; then A times out
     controlledMaster.holdTx = true;
     slaveSide.transmitFrame(LOCAL_BRIDGE_REQUEST);
-    vTaskDelay(pdMS_TO_TICKS(LOCAL_BRIDGE_TIMEOUT_MS + 50));
-    bool aTimedOut = slaveSide.getReceivedFrame(frame) && frame.exceptionCode == Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND;
-
-    // B (another address) while A's TX result is missing
     controlledMaster.holdTx = false;
     Modbus::Frame requestB = LOCAL_BRIDGE_REQUEST;
     requestB.regAddress = LOCAL_BRIDGE_REQUEST.regAddress + 1;
     slaveSide.transmitFrame(requestB);
-    bool bForwardedEarly = controlledMaster.getReceivedFrame(frame);
-    bool bBusy = slaveSide.getReceivedFrame(frame) && frame.exceptionCode == Modbus::SLAVE_DEVICE_BUSY;
+    vTaskDelay(pdMS_TO_TICKS(LOCAL_BRIDGE_TIMEOUT_MS + 50));
+    bool aTimedOut = slaveSide.getReceivedFrame(frame) && frame.exceptionCode == Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND;
 
-    // A's late TX failure: nothing left to close
+    // A's TX result still missing: B stays queued, not answered
+    bool bForwardedEarly = controlledMaster.getReceivedFrame(frame);
+    bool bAnsweredEarly = slaveSide.getReceivedFrame(frame);
+
+    // A's late TX failure: nothing left to close, B goes
     controlledMaster.deliverTxResult(ModbusInterface::IInterface::ERR_SEND_FAILED);
     bool lateAnswer = slaveSide.getReceivedFrame(frame);
-
-    // B again: forwarded & answered
-    slaveSide.transmitFrame(requestB);
-    bool bForwarded = controlledMaster.getReceivedFrame(frame);
+    bool bForwarded = controlledMaster.getReceivedFrame(frame) && frame.regAddress == requestB.regAddress;
     Modbus::Frame responseB = requestB;
     responseB.type = Modbus::RESPONSE;
     responseB.data[0] = 0x1234;
@@ -2036,10 +2034,259 @@ void test_bridge_late_tx_result_spares_next() {
     TEST_ASSERT_START();
     TEST_ASSERT_TRUE_MESSAGE(aTimedOut, "A didn't time out");
     TEST_ASSERT_FALSE_MESSAGE(bForwardedEarly, "B forwarded while A's TX result was missing");
-    TEST_ASSERT_TRUE_MESSAGE(bBusy, "B not answered SLAVE_DEVICE_BUSY");
+    TEST_ASSERT_FALSE_MESSAGE(bAnsweredEarly, "B answered instead of queued");
     TEST_ASSERT_FALSE_MESSAGE(lateAnswer, "A's late TX result answered the slave side");
     TEST_ASSERT_TRUE_MESSAGE(bForwarded, "B not forwarded once A's TX result came back");
     TEST_ASSERT_TRUE_MESSAGE(bAnswered, "B's response not forwarded");
+}
+
+// ===================================================================================
+// QUEUE: requests received while one is forwarded wait their turn (FIFO), broadcasts included.
+// Each answer goes back with the exchange its request was received with (slave side).
+// ===================================================================================
+
+static Modbus::Frame queueRequest(uint16_t addr) {
+    Modbus::Frame request = LOCAL_BRIDGE_REQUEST;
+    request.regAddress = addr;
+    return request;
+}
+static Modbus::Frame queueResponse(uint16_t addr) {
+    Modbus::Frame response = queueRequest(addr);
+    response.type = Modbus::RESPONSE;
+    response.data[0] = 0xC000 + addr;
+    return response;
+}
+static const Modbus::Frame QUEUE_BROADCAST = {
+    .type = Modbus::REQUEST, .fc = Modbus::WRITE_REGISTER, .slaveId = 0,
+    .regAddress = WRITE_HOLDING_ADDR, .regCount = 1, .data = {0x5A5A}
+};
+static size_t drainFrames(ModbusInterface::Dummy& side) {
+    Modbus::Frame frame;
+    size_t n = 0;
+    while (side.getReceivedFrame(frame)) n++;
+    return n;
+}
+alignas(Modbus::Bridge) static uint8_t queueBridgeStorage[sizeof(Modbus::Bridge)];
+
+// Unicast, broadcast, unicast: forwarded in order, one at a time
+void test_bridge_queue_order() {
+    if (Modbus::Bridge::QUEUE_SIZE < 2) TEST_IGNORE_MESSAGE("needs a queue of 2");
+    static ModbusInterface::Dummy slaveSide;
+    controlledMaster.reset();
+    drainFrames(controlledMaster);
+    auto* bridge = new (queueBridgeStorage) Modbus::Bridge(controlledMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    slaveSide.transmitFrame(queueRequest(1), 101); // Forwarded
+    slaveSide.transmitFrame(QUEUE_BROADCAST, 102); // Queued
+    slaveSide.transmitFrame(queueRequest(3), 103); // Queued
+    Modbus::Frame frame;
+    bool firstSent = controlledMaster.getReceivedFrame(frame) && frame.regAddress == 1;
+    bool othersSentEarly = controlledMaster.getReceivedFrame(frame);
+    bool answeredEarly = slaveSide.getReceivedFrame(frame);
+
+    controlledMaster.transmitFrame(queueResponse(1)); // The broadcast, then the third one go
+    Modbus::Frame answer1;
+    bool gotAnswer1 = slaveSide.getReceivedFrame(answer1);
+    const uint32_t answer1Id = slaveSide.lastSentExchangeId;
+    bool broadcastSent = controlledMaster.getReceivedFrame(frame) && frame.slaveId == 0;
+    bool thirdSent = controlledMaster.getReceivedFrame(frame) && frame.regAddress == 3;
+    controlledMaster.transmitFrame(queueResponse(3));
+    Modbus::Frame answer3;
+    bool gotAnswer3 = slaveSide.getReceivedFrame(answer3);
+    const uint32_t answer3Id = slaveSide.lastSentExchangeId;
+    bool extraAnswer = slaveSide.getReceivedFrame(frame);
+    bridge->~Bridge();
+    controlledMaster.reset();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_TRUE_MESSAGE(firstSent, "first request not forwarded");
+    TEST_ASSERT_FALSE_MESSAGE(othersSentEarly, "a queued request forwarded before the first one's answer");
+    TEST_ASSERT_FALSE_MESSAGE(answeredEarly, "a queued request answered (BUSY?)");
+    TEST_ASSERT_TRUE_MESSAGE(gotAnswer1, "first request not answered");
+    TEST_ASSERT_EQUAL_HEX16(0xC001, answer1.data[0]);
+    TEST_ASSERT_EQUAL_MESSAGE(101, answer1Id, "first answer sent with another exchange");
+    TEST_ASSERT_TRUE_MESSAGE(broadcastSent, "queued broadcast not forwarded in turn");
+    TEST_ASSERT_TRUE_MESSAGE(thirdSent, "third request not forwarded after the broadcast");
+    TEST_ASSERT_TRUE_MESSAGE(gotAnswer3, "third request not answered");
+    TEST_ASSERT_EQUAL_HEX16(0xC003, answer3.data[0]);
+    TEST_ASSERT_EQUAL_MESSAGE(103, answer3Id, "third answer sent with another exchange");
+    TEST_ASSERT_FALSE_MESSAGE(extraAnswer, "answer sent back for the broadcast");
+}
+
+// Queue full: SLAVE_DEVICE_BUSY (nothing for a broadcast). Destroyed with requests queued: they're
+// dropped, nothing forwarded nor answered afterwards
+void test_bridge_queue_full() {
+    static ModbusInterface::Dummy slaveSide;
+    controlledMaster.reset();
+    drainFrames(controlledMaster);
+    auto* bridge = new (queueBridgeStorage) Modbus::Bridge(controlledMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    slaveSide.transmitFrame(queueRequest(1), 201); // Forwarded, left unanswered
+    for (size_t i = 0; i < Modbus::Bridge::QUEUE_SIZE; i++) {
+        slaveSide.transmitFrame(queueRequest((uint16_t)(10 + i)), (uint32_t)(210 + i)); // Queued
+    }
+    Modbus::Frame frame;
+    bool answeredEarly = slaveSide.getReceivedFrame(frame);
+    slaveSide.transmitFrame(queueRequest(99), 299); // One too many
+    Modbus::Frame busy;
+    bool gotBusy = slaveSide.getReceivedFrame(busy);
+    const uint32_t busyId = slaveSide.lastSentExchangeId;
+    slaveSide.transmitFrame(QUEUE_BROADCAST, 300); // Broadcast, queue full: dropped silently
+    bool broadcastAnswered = slaveSide.getReceivedFrame(frame);
+
+    bridge->~Bridge(); // Requests still queued
+    vTaskDelay(pdMS_TO_TICKS(LOCAL_BRIDGE_TIMEOUT_MS * 2));
+    const size_t forwarded = drainFrames(controlledMaster);
+    bool answeredAfter = slaveSide.getReceivedFrame(frame);
+    controlledMaster.reset();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_FALSE_MESSAGE(answeredEarly, "a queued request answered");
+    TEST_ASSERT_TRUE_MESSAGE(gotBusy, "no answer when the queue is full");
+    TEST_ASSERT_EQUAL(Modbus::SLAVE_DEVICE_BUSY, busy.exceptionCode);
+    TEST_ASSERT_EQUAL(99, busy.regAddress);
+    TEST_ASSERT_EQUAL_MESSAGE(299, busyId, "BUSY sent with another exchange");
+    TEST_ASSERT_FALSE_MESSAGE(broadcastAnswered, "answer sent back for a broadcast");
+    TEST_ASSERT_EQUAL_MESSAGE(1, forwarded, "queued request forwarded after the destruction");
+    TEST_ASSERT_FALSE_MESSAGE(answeredAfter, "answer sent after the destruction");
+}
+
+// Queued requests whose send fails at once (TX callback called from sendFrame()): each is answered
+// GATEWAY_PATH_UNAVAILABLE in turn, in order
+struct FailingMaster : public ControlledMaster {
+    volatile bool failAll = false;
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
+        if (failAll) {
+            if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
+            return ERR_SEND_FAILED;
+        }
+        return ControlledMaster::sendFrame(frame, exchangeId, txCallback, ctx);
+    }
+};
+static FailingMaster failingMaster;
+
+void test_bridge_queue_send_failures() {
+    if (Modbus::Bridge::QUEUE_SIZE < 3) TEST_IGNORE_MESSAGE("needs a queue of 3");
+    static ModbusInterface::Dummy slaveSide;
+    failingMaster.reset();
+    failingMaster.failAll = false;
+    drainFrames(failingMaster);
+    auto* bridge = new (queueBridgeStorage) Modbus::Bridge(failingMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    slaveSide.transmitFrame(queueRequest(1), 401); // Forwarded
+    for (uint16_t addr = 2; addr <= 4; addr++) slaveSide.transmitFrame(queueRequest(addr), 400 + addr); // Queued
+    failingMaster.failAll = true;
+    failingMaster.transmitFrame(queueResponse(1)); // The queued ones go, & fail one after the other
+
+    Modbus::Frame answers[4];
+    uint32_t got = 0;
+    while (got < 4 && slaveSide.getReceivedFrame(answers[got])) got++;
+    failingMaster.failAll = false;
+    bridge->~Bridge();
+    failingMaster.reset();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL_MESSAGE(4, got, "not every request answered");
+    TEST_ASSERT_EQUAL_HEX16(0xC001, answers[0].data[0]);
+    for (uint16_t i = 1; i < 4; i++) {
+        TEST_ASSERT_EQUAL(Modbus::GATEWAY_PATH_UNAVAILABLE, answers[i].exceptionCode);
+        TEST_ASSERT_EQUAL_MESSAGE(i + 1, answers[i].regAddress, "failures not answered in order");
+    }
+}
+
+// A queued request whose requester can't get the answer anymore (e.g. its TCP connection is
+// gone while it waits) isn't forwarded: the next one is
+struct ClosingSlave : public ModbusInterface::Dummy {
+    uint32_t closedId = 0;
+    bool isExchangeOpen(uint32_t exchangeId) override { return exchangeId != closedId; }
+};
+
+void test_bridge_queue_skips_closed_request() {
+    if (Modbus::Bridge::QUEUE_SIZE < 2) TEST_IGNORE_MESSAGE("needs a queue of 2");
+    static ClosingSlave slaveSide;
+    slaveSide.closedId = 0;
+    controlledMaster.reset();
+    drainFrames(controlledMaster);
+    auto* bridge = new (queueBridgeStorage) Modbus::Bridge(controlledMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    slaveSide.transmitFrame(queueRequest(1), 501); // Forwarded
+    slaveSide.transmitFrame(queueRequest(2), 502); // Queued
+    slaveSide.transmitFrame(queueRequest(3), 503); // Queued
+    slaveSide.closedId = 502;                      // Its requester leaves while it waits
+    Modbus::Frame frame;
+    drainFrames(controlledMaster);
+    controlledMaster.transmitFrame(queueResponse(1));
+    bool gotAnswer1 = slaveSide.getReceivedFrame(frame) && frame.data[0] == 0xC001;
+    bool nextSent = controlledMaster.getReceivedFrame(frame);
+    const uint16_t nextAddr = frame.regAddress;
+    controlledMaster.transmitFrame(queueResponse(3));
+    bool gotAnswer3 = slaveSide.getReceivedFrame(frame) && frame.data[0] == 0xC003;
+    const uint32_t answer3Id = slaveSide.lastSentExchangeId;
+    bool extra = slaveSide.getReceivedFrame(frame);
+    bridge->~Bridge();
+    controlledMaster.reset();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_TRUE_MESSAGE(gotAnswer1, "first request not answered");
+    TEST_ASSERT_TRUE_MESSAGE(nextSent, "next request not forwarded");
+    TEST_ASSERT_EQUAL_MESSAGE(3, nextAddr, "request of a requester gone forwarded");
+    TEST_ASSERT_TRUE_MESSAGE(gotAnswer3, "third request not answered");
+    TEST_ASSERT_EQUAL(503, answer3Id);
+    TEST_ASSERT_FALSE_MESSAGE(extra, "answer sent for the request of a requester gone");
+}
+
+// A response delivered with another exchange than the forwarded request's isn't its answer:
+// dropped, the request still waits & gets its own
+void test_bridge_response_other_exchange_dropped() {
+    static ModbusInterface::Dummy slaveSide;
+    controlledMaster.reset();
+    drainFrames(controlledMaster);
+    auto* bridge = new (queueBridgeStorage) Modbus::Bridge(controlledMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    slaveSide.transmitFrame(queueRequest(1), 701); // Forwarded
+    const uint32_t downstreamId = controlledMaster.lastSentExchangeId;
+    controlledMaster.transmitFrame(queueResponse(1), downstreamId + 1000); // Another exchange
+    Modbus::Frame frame;
+    bool takenOther = slaveSide.getReceivedFrame(frame);
+    controlledMaster.transmitFrame(queueResponse(1), downstreamId);
+    bool gotOwn = slaveSide.getReceivedFrame(frame) && frame.data[0] == 0xC001;
+    bridge->~Bridge();
+    controlledMaster.reset();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_FALSE_MESSAGE(takenOther, "response of another exchange forwarded");
+    TEST_ASSERT_TRUE_MESSAGE(gotOwn, "own response not forwarded");
+}
+
+// The master side held by another requester: the request is answered GATEWAY_PATH_UNAVAILABLE,
+// with the exchange it was received with, and not forwarded
+void test_bridge_queue_master_busy_answer() {
+    static ModbusInterface::Dummy slaveSide;
+    ownedMaster.resetOwned();
+    static int otherRequester;
+    const uint32_t otherId = ownedMaster.claimExchange(&otherRequester);
+    auto* bridge = new (queueBridgeStorage) Modbus::Bridge(ownedMaster, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    slaveSide.transmitFrame(queueRequest(7), 607);
+    Modbus::Frame answer;
+    bool answered = slaveSide.getReceivedFrame(answer);
+    const uint32_t answerId = slaveSide.lastSentExchangeId;
+    bool sent = ownedMaster.sentFrame();
+    ownedMaster.release(otherId, false);
+    bridge->~Bridge();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_TRUE_MESSAGE(answered, "no answer while the master side is held");
+    TEST_ASSERT_EQUAL(Modbus::GATEWAY_PATH_UNAVAILABLE, answer.exceptionCode);
+    TEST_ASSERT_EQUAL(7, answer.regAddress);
+    TEST_ASSERT_EQUAL_MESSAGE(607, answerId, "answer sent with another exchange");
+    TEST_ASSERT_FALSE_MESSAGE(sent, "request forwarded while the master side is held");
 }
 
 void setUp() {
@@ -2209,6 +2456,12 @@ void setup() {
     RUN_TEST(test_client_zero_timeout); // Last: crashed (assert) before the fix
     RUN_TEST(test_bridge_timer_command_failure);
     RUN_TEST(test_bridge_late_tx_result_spares_next);
+    RUN_TEST(test_bridge_queue_order);
+    RUN_TEST(test_bridge_queue_full);
+    RUN_TEST(test_bridge_queue_send_failures);
+    RUN_TEST(test_bridge_queue_skips_closed_request);
+    RUN_TEST(test_bridge_response_other_exchange_dropped);
+    RUN_TEST(test_bridge_queue_master_busy_answer);
     UNITY_END();
 }
 

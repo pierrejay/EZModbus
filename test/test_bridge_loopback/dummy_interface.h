@@ -27,17 +27,22 @@ public:
     Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override { 
         Modbus::Debug::LOG_FRAME(frame, "Received frame from bridge");
         rcvFrames.push(frame);
+        lastSentExchangeId = exchangeId;
         if (txCallback) txCallback(Result::SUCCESS, ctx);
         return Result::SUCCESS; 
     }
     
-    // Method to inject a frame in the bridge
+    // Method to inject a frame in the bridge. Master side: a response goes with the exchange of
+    // the last request sent, unless another one is given
     void transmitFrame(const Modbus::Frame& frame, uint32_t exchangeId = 0) { 
         Modbus::Debug::LOG_FRAME(frame, "Transmitting frame to bridge"); 
+        if (exchangeId == 0 && _role == Modbus::MASTER) exchangeId = lastSentExchangeId;
         notifyCallbacks(frame, exchangeId); 
     }
     
     bool isReady() override { return true; }
+
+    uint32_t lastSentExchangeId = 0; // Exchange ID the last frame was sent with
 
     // Number of receive callbacks registered by applications
     size_t callbackCount() const {

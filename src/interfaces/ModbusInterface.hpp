@@ -140,6 +140,7 @@ namespace ModbusInterface {
          *       returning when it fails at once, from the interface task otherwise)
          * @note Contract: txCallback returns before the response to this frame is delivered to the
          *       receive callbacks (Client & Bridge drop a response whose request's TX result isn't back)
+         * @note Contract: a response is delivered with the exchange ID its request was sent with
          * @note Client side, interfaces tracking the exchange (TCP, RTU): the request is sent with the
          *       ID claimExchange() returned, until release(); meanwhile, other requesters get ERR_BUSY
          *       and don't receive its response. A frame whose exchange isn't active is refused
@@ -197,6 +198,14 @@ namespace ModbusInterface {
             _exchangeId = 0;
             _exchangeCtx = nullptr;
         }
+
+        /* @brief Server side: check that the request of an exchange can still be answered
+         * @param exchangeId The ID the request was received with
+         * @return False if its transaction is closed (e.g. connection lost) or already answered: the
+         *         answer would be dropped
+         * @note Default: true (interfaces without transactions)
+         */
+        virtual bool isExchangeOpen(uint32_t exchangeId) { return true; }
 
         /* @brief Wait until no TX result callback registered with a context is pending or running
          * @param ctx The context passed to sendFrame() (application destruction)
