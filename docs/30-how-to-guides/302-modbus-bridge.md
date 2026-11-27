@@ -50,7 +50,7 @@ bridge.begin();
 
 When setting up a Modbus bridge to connect different networks, there are two critical concepts to understand:
 
-* The bridge relies on the underlying interfaces, which means it follows the same sequential request pattern - **only one transaction can be active at a time**. This is a fundamental limitation of the Modbus protocol itself, not specific to EZModbus. If you have multiple TCP clients trying to communicate through the bridge simultaneously, the first arrived will be served, others will receive a `SLAVE_DEVICE_BUSY` exception and can retry later. The same goes until the forwarded request is answered (response, exception or timeout) and its transmission on the other side is over. In RTU mode this should not happen since a multi-master topology is forbidden as per the Modbus specification (and not recommended anyway due to the RS485 half-duplex nature).
+* The bridge forwards **one request at a time** to the other side: Modbus is sequential, this is a limitation of the protocol itself, not specific to EZModbus. If several TCP clients use the bridge simultaneously, the requests received meanwhile wait their turn in a queue (`EZMODBUS_BRIDGE_QUEUE_SIZE`, 4 by default), broadcasts included. When the queue is full, they get a `SLAVE_DEVICE_BUSY` exception and can retry later. A client sends one request at a time on its connection: a second one, sent before the first is answered, gets `SLAVE_DEVICE_BUSY`. In RTU mode this should not happen since a multi-master topology is forbidden as per the Modbus specification (and not recommended anyway due to the RS485 half-duplex nature).
 * When configuring the bridge, you must think from the perspective of your connection **relative to the host (microcontroller running EZModbus)**, not from the perspective of the device itself:
     * If you’re connecting to a Modbus slave device (like a sensor or actuator), that segment of your bridge must be configured as `MASTER`/`CLIENT`
     * If you’re connecting to a Modbus master device (like a PLC/SCADA system), that segment of your bridge must be configured as `SLAVE`/`SERVER`
@@ -83,7 +83,7 @@ Modbus::Bridge bridge(rtuIface, tcpIface, 500); // 500 ms timeout
 ```
 
 !!! note
-    Keep the bridge timeout above the response time of the slowest device, and below the timeout of the clients connecting to the bridge. Over RTU, the protocol has no transaction ID: a response is matched to the pending request by slave ID & function code only. A response arriving after its timeout is dropped if no request is pending, but taken as the answer to a pending request to the same device & function code.
+    Keep the bridge timeout above the response time of the slowest device, and below the timeout of the clients connecting to the bridge. Their timeout must also cover the time their request waits in the queue, behind the requests of the other clients. A request still unanswered when the TCP safety timeout expires gets no answer. Over RTU, the protocol has no transaction ID: a response is matched to the pending request by slave ID & function code only. A response arriving after its timeout is dropped if no request is pending, but taken as the answer to a pending request to the same device & function code.
 
 !!! note
     Like any application, destroy the bridge before its interfaces (see [Creating & destroying objects at runtime](../20-core-concepts/200-library-overview.md#creating-destroying-objects-at-runtime)).
