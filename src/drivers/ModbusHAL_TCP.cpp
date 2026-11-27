@@ -745,6 +745,17 @@ bool TCP::isClientConnected() {
     return _isRunning && !_isServer && _clientSocket != -1;
 }
 
+/* @brief Check that a connection is still open
+ * @param socketNum Its socket
+ * @param connId Its connection ID (the socket number alone may be reused by a new connection)
+ * @return True if the socket is open and still carries this connection
+ */
+bool TCP::isConnectionAlive(int socketNum, uint32_t connId) {
+    if (connId == 0) return false;
+    Lock guard(_socketsMutex);
+    return connectionIdLocked(socketNum) == connId;
+}
+
 bool TCP::isReady() {
     if (!_isRunning) return false;
     if (_isServer) {

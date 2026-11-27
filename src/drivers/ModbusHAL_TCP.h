@@ -102,6 +102,7 @@ public:
     size_t getActiveSocketCount();
     bool isServerRunning() const;
     bool isClientConnected();
+    bool isConnectionAlive(int socketNum, uint32_t connId);
     bool isReady();
 
     // Get HAL configuration mode (server/client/uninit)
