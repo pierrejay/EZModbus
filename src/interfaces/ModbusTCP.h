@@ -58,14 +58,13 @@ public:
         uint32_t connId = 0; // HAL connection ID: the socket number alone may be reused by a new connection
         uint16_t tid = 0;
         uint32_t exchangeId = 0; // Client: exchange of the request
+        bool responseQueued = false; // Server: its response waits to be sent (one per transaction)
 
-        void set(int socketNum, uint32_t connId, uint16_t tid, uint32_t exchangeId = 0) { startMs=TIME_MS(); this->socketNum=socketNum; this->connId=connId; this->tid=tid; this->exchangeId=exchangeId; active=1; }
-        void clear() { active=0; socketNum=-1; connId=0; startMs=0; tid=0; exchangeId=0; }
+        void set(int socketNum, uint32_t connId, uint16_t tid, uint32_t exchangeId = 0) { startMs=TIME_MS(); this->socketNum=socketNum; this->connId=connId; this->tid=tid; this->exchangeId=exchangeId; responseQueued=false; active=1; }
+        void clear() { active=0; socketNum=-1; connId=0; startMs=0; tid=0; exchangeId=0; responseQueued=false; }
     };
 
-    /* @brief Stores the current transmission data context
-    * @note This structs only holds the metadata of the current transmission, not the data itself
-    *       which is stored in _txBuffer
+    /* @brief Stores the metadata of a frame waiting to be sent (its bytes are in its TxSlot)
     */
     struct TxCtx {
         uint16_t tid = 0;
@@ -94,6 +93,16 @@ public:
         }
     };
 
+    /* @brief A frame waiting to be sent: its bytes & metadata
+     * @note Server: one per connection (responses to several clients); client: one
+     */
+    struct TxSlot {
+        std::array<uint8_t, ModbusCodec::TCP::MAX_FRAME_SIZE> buf;
+        ByteBuffer bytes{buf.data(), buf.size()};
+        TxCtx ctx;
+    };
+    static constexpr size_t TX_SLOTS = ModbusHAL::TCP::MAX_ACTIVE_SOCKETS;
+
     // ===================================================================================
     // CONSTRUCTOR & PUBLIC METHODS
     // ===================================================================================
@@ -120,12 +129,12 @@ private:
     // Data buffers & protection
     std::array<uint8_t, ModbusCodec::TCP::MAX_FRAME_SIZE> _rxBuf;
     ByteBuffer _rxBuffer; // Linked to _rxBuf
-    std::array<uint8_t, ModbusCodec::TCP::MAX_FRAME_SIZE> _txBuf;
-    ByteBuffer _txBuffer; // Linked to _txBuf
-    TxCtx _txCtx; // Stores the current TX data context
+    TxSlot _txSlots[TX_SLOTS]; // Frames waiting to be sent, in order (the first one may be in flight)
+    size_t _txHead = 0;        // Oldest frame
+    size_t _txCount = 0;       // Frames waiting
     TxResultCallback _txCbFn = nullptr; // TX callback being called (slot already free) & its context,
     void* _txCbCtx = nullptr;           // under _txMutex
-    Mutex _txMutex; // Protects access to _txBuffer & _txCtx
+    Mutex _txMutex; // Protects access to the TX slots
     Mutex _controlMutex; // Fences abortCurrentTransaction() against destruction (held for a few us only)
 
     // Transaction management
@@ -165,6 +174,11 @@ private:
 
     // TX frame processing
     Result handleTxRequest();
+
+    // TX slots (under _txMutex)
+    size_t txCapacity() const { return (_role == Modbus::SERVER) ? TX_SLOTS : 1; }
+    TxSlot& txHead() { return _txSlots[_txHead]; }
+    void popTxHead();
 
     // Transaction management
     uint16_t getNextOutgoingTransactionId();

@@ -14,7 +14,6 @@ namespace ModbusInterface {
 TCP::TCP(ModbusHAL::TCP& hal, Modbus::Role role)
     : _tcpHAL(hal),
       _rxBuffer(_rxBuf.data(), _rxBuf.size()),
-      _txBuffer(_txBuf.data(), _txBuf.size()),
       _currentTransaction(),
       _rxTxTaskHandle(nullptr)
 {
@@ -123,7 +122,12 @@ TCP::Result TCP::begin() {
 
     // Clear buffers
     _rxBuffer.clear();
-    _txBuffer.clear();
+    for (auto& slot : _txSlots) {
+        slot.bytes.clear();
+        slot.ctx.clear();
+    }
+    _txHead = 0;
+    _txCount = 0;
 
     _isInitialized = true; // Needed for the task not to terminate prematurely
 
@@ -174,7 +178,7 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
     // Update TX buffer under critical section (mutex protection)
     do {
         Lock guard(_txMutex, 0); // try-lock no wait
-        if (!guard.isLocked() || _txBuffer.size() != 0) {
+        if (!guard.isLocked() || _txCount >= txCapacity()) {
             failure = ERR_BUSY; failureDesc = "TX already in progress";
             break;
         }
@@ -201,15 +205,22 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
             break;
         }
 
-        uint16_t mbapTid = (_role == Modbus::CLIENT) ? getNextOutgoingTransactionId() : _currentTransaction.tid;
+        // Server: one response per transaction (a second one would answer no request)
+        if (_role == Modbus::SERVER && _currentTransaction.responseQueued) {
+            failure = ERR_BUSY; failureDesc = "response already queued for the transaction";
+            break;
+        }
 
-        if (ModbusCodec::TCP::encode(frame, _txBuffer, mbapTid) != ModbusCodec::SUCCESS) {
-            _txBuffer.clear();
+        uint16_t mbapTid = (_role == Modbus::CLIENT) ? getNextOutgoingTransactionId() : _currentTransaction.tid;
+        TxSlot& slot = _txSlots[(_txHead + _txCount) % TX_SLOTS];
+
+        if (ModbusCodec::TCP::encode(frame, slot.bytes, mbapTid) != ModbusCodec::SUCCESS) {
+            slot.bytes.clear();
             // Server: a response that can't be encoded is replaced by SLAVE_DEVICE_FAILURE, so the
             // transaction is still answered (it would otherwise stay open until the safety timeout)
             if (_role != Modbus::SERVER || frame.type != Modbus::RESPONSE ||
-                !ModbusCodec::TCP::buildException(mbapTid, frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, _txBuffer)) {
-                _txBuffer.clear();
+                !ModbusCodec::TCP::buildException(mbapTid, frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, slot.bytes)) {
+                slot.bytes.clear();
                 failure = ERR_INVALID_FRAME; failureDesc = "encoding failed";
                 break;
             }
@@ -217,23 +228,21 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
         }
 
         // Fill TX metadata (the caller is notified of the encoding failure below, not of the exception TX)
-        _txCtx.set(mbapTid, 
-                   (_role == Modbus::SERVER) ? _currentTransaction.socketNum : -1, 
-                   Modbus::isBroadcastId(frame.slaveId), 
-                   replacedByException ? nullptr : txCallback,
-                   ctx);
+        slot.ctx.set(mbapTid, 
+                     (_role == Modbus::SERVER) ? _currentTransaction.socketNum : -1, 
+                     Modbus::isBroadcastId(frame.slaveId), 
+                     replacedByException ? nullptr : txCallback,
+                     ctx);
         // Client: a frame whose exchange ended before its turn isn't sent (see handleTxRequest())
-        _txCtx.exchangeId = exchangeId;
-        _txCtx.connId = (_role == Modbus::SERVER) ? _currentTransaction.connId : 0;
+        slot.ctx.exchangeId = exchangeId;
+        slot.ctx.connId = (_role == Modbus::SERVER) ? _currentTransaction.connId : 0;
+        _txCount++;
+        if (_role == Modbus::SERVER) _currentTransaction.responseQueued = true;
 
-        // Signal dans la TX queue (taille 1) pour réveiller rxTxTask
-        void* signalPtr = this; // valeur bidon
-        if(xQueueSend(_txRequestQueue, &signalPtr, 0) != pdTRUE) {
-            _txBuffer.clear();
-            _txCtx.clear();
-            failure = ERR_BUSY; failureDesc = "TX queue full";
-            break;
-        }
+        // Wake the task up. Its queue holds one signal: if it's full, a wake-up is pending and the
+        // task will see this frame (written before, under the mutex), as it sends all the frames queued
+        void* signalPtr = this;
+        (void)xQueueSend(_txRequestQueue, &signalPtr, 0);
     } while (0); // Mutex released here (end of RAII scope)
 
     // No callback under the mutex: the frame wasn't queued, nothing depends on the order
@@ -255,7 +264,7 @@ bool TCP::isReady() {
     if (!_isInitialized) return false;
 
     Lock guard(_txMutex, 0); // try-lock no wait
-    if (!guard.isLocked() || _txBuffer.size() > 0) return false;
+    if (!guard.isLocked() || _txCount >= txCapacity()) return false;
 
     // If a transaction or an exchange is active, the interface is busy ONLY for a client
     // (a server still accepts responses to pending client requests)
@@ -289,7 +298,10 @@ void TCP::waitTxCallbackDone(void* ctx) {
     while (true) {
         {
             Lock guard(_txMutex);
-            const bool pending = _txBuffer.size() != 0 && _txCtx.ctx == ctx;
+            bool pending = false;
+            for (size_t i = 0; i < _txCount; i++) {
+                if (_txSlots[(_txHead + i) % TX_SLOTS].ctx.ctx == ctx) pending = true;
+            }
             const bool running = _txCbFn && _txCbCtx == ctx;
             if (!pending && !running) return;
         }
@@ -465,7 +477,7 @@ TCP::Result TCP::handleDecodedFrame(const Modbus::Frame& frame, int socketNum, u
         // Applications answer Unit ID 0 from the receive callback (Server does).
         if (Modbus::isBroadcastId(frame.slaveId) && frame.type == Modbus::REQUEST) {
             Lock guard(_txMutex);
-            if (_currentTransaction.active && _txBuffer.size() == 0) {
+            if (_currentTransaction.active && !_currentTransaction.responseQueued) {
                 Modbus::Debug::LOG_MSG("Unit ID 0 request left unanswered, ending transaction");
                 _currentTransaction.clear();
             }
@@ -554,7 +566,7 @@ TCP::Result TCP::fetchSocketData(int socketNum, ByteBuffer& rcvBuf, uint16_t& rc
 }
 
 /* @brief Handle a TX request signalled via _txRequestQueue
- * Consumes _txBuffer + _txCtx and sends the payload through HAL.
+ * Sends the oldest frame queued (TX slots) through the HAL, then frees its slot.
  * Returns the Result that will be notified to the waiting task (SUCCESS, ERR_SEND_FAILED, ...)
  */
 TCP::Result TCP::handleTxRequest() {
@@ -576,8 +588,7 @@ TCP::Result TCP::handleTxRequest() {
     auto finish = [&](Result result) {
         {
             Lock guard(_txMutex);
-            _txBuffer.clear();
-            _txCtx.clear();
+            popTxHead();
             _txCbFn = txCallback;
             _txCbCtx = ctx;
         }
@@ -593,17 +604,20 @@ TCP::Result TCP::handleTxRequest() {
     { 
         Lock guard(_txMutex);
 
+        if (_txCount == 0) return Success(); // Nothing queued
+        TxSlot& slot = txHead();
+
         // Build the message to send
-        const uint8_t* payload = _txBuffer.data();
-        size_t len = _txBuffer.size();
-        int destSock = _txCtx.destSock;
+        const uint8_t* payload = slot.bytes.data();
+        size_t len = slot.bytes.size();
+        int destSock = slot.ctx.destSock;
 
         // Fetch metadata for processing TX result outside of this scope
-        txCallback = _txCtx.txCallback;
-        ctx = _txCtx.ctx;
-        tid = _txCtx.tid;
-        exchangeId = _txCtx.exchangeId;
-        isBroadcast = _txCtx.isBroadcast;
+        txCallback = slot.ctx.txCallback;
+        ctx = slot.ctx.ctx;
+        tid = slot.ctx.tid;
+        exchangeId = slot.ctx.exchangeId;
+        isBroadcast = slot.ctx.isBroadcast;
 
         // No data to send – this should not happen (notified outside the mutex)
         emptySlot = (len == 0);
@@ -611,7 +625,7 @@ TCP::Result TCP::handleTxRequest() {
         // Client: (re)connect first, as it may take long. If the request's exchange ended
         // meanwhile (e.g. Client timeout), it must not be sent late: the send is bound to
         // that connection, so that it can't reconnect again after this check.
-        uint32_t connId = _txCtx.connId;
+        uint32_t connId = slot.ctx.connId;
         bool connected = !emptySlot && ((_role != Modbus::CLIENT) || _tcpHAL.ensureClientConnected(&connId));
         aborted = (_role == Modbus::CLIENT) && !isActiveExchange(exchangeId);
 
@@ -659,6 +673,17 @@ TCP::Result TCP::handleTxRequest() {
     return Success();
 }
 
+
+/* @brief Free the oldest TX slot (its frame was sent or dropped)
+ * @note Called under _txMutex
+ */
+void TCP::popTxHead() {
+    TxSlot& slot = txHead();
+    slot.bytes.clear();
+    slot.ctx.clear();
+    _txHead = (_txHead + 1) % TX_SLOTS;
+    _txCount--;
+}
 
 /* @brief Get the next outgoing transaction ID
  * @return The next outgoing transaction ID
@@ -731,7 +756,20 @@ void TCP::rxTxTask(void* tcp) {
                 // Check again if still initialized (could be a cleanup signal)
                 if (!self->_isInitialized) { break; }
 
-                self->handleTxRequest(); // Result is internally traced and task notified
+                // Server: send every frame queued (one signal may stand for several responses).
+                // Client: one frame per signal, so that an abort posted before the next frame's
+                // signal is handled first (it would otherwise end the next frame's transaction)
+                if (self->_role == Modbus::SERVER) {
+                    while (true) {
+                        {
+                            Lock guard(self->_txMutex);
+                            if (self->_txCount == 0) break;
+                        }
+                        self->handleTxRequest(); // Result is internally traced and task notified
+                    }
+                } else {
+                    self->handleTxRequest();
+                }
             } else if (member == self->_rxEventQueue) {
                 // ----------- RX path -----------
                 int sock;
@@ -763,7 +801,7 @@ void TCP::rxTxTask(void* tcp) {
                 // then, another request must not take its place. Checked & closed under the lock
                 // sendFrame() queues it with.
                 Lock guard(self->_txMutex);
-                if (cleanupTxnFlag || self->_txBuffer.size() == 0) {
+                if (cleanupTxnFlag || !self->_currentTransaction.responseQueued) {
                     Modbus::Debug::LOG_MSGF("Transaction %s on socket %d TID: %d",
                         cleanupTxnFlag ? "aborted" : "timeout",
                         self->_currentTransaction.socketNum, self->_currentTransaction.tid);
