@@ -162,9 +162,9 @@ private:
     * Transitions: start() (calling task), onTxResult() (interface task, or calling task on a
     * synchronous sendFrame() failure), onResponse() (interface task), timeoutCallback() (timer
     * daemon), finishSyncWait() (calling task), deleteTimer() (destruction).
-    * The interface is released (what's left aborted) under _mutex, when the request ends: the
-    * transaction is this client's until then, other requesters sharing the interface are refused
-    * (releaseTransaction() is short & never calls the application back).
+    * The interface's exchange is claimed in start(), before the timer is armed, and released (what's
+    * left aborted) under _mutex when the request ends: other requesters sharing the interface are
+    * refused until then (release() is short & never calls the application back).
     * Completion callbacks are called outside _mutex: a new request may start meanwhile.
     */
     class PendingRequest {
@@ -174,11 +174,12 @@ private:
 
         // Transitions
         Result start(const Modbus::Frame& request, Modbus::Frame* response, Result* tracker,
-                     ResponseCallback cb, void* cbCtx, EventGroupHandle_t waiter);
+                     ResponseCallback cb, void* cbCtx, EventGroupHandle_t waiter, uint32_t& exchangeId);
         void onTxResult(ModbusInterface::IInterface::Result result);
         bool onResponse(const Modbus::Frame& response);
         void finishSyncWait(EventGroupHandle_t waiter);
         void deleteTimer();
+        void releaseExchange();
         void detach();
 
         // State
@@ -207,6 +208,7 @@ private:
         bool _txPending = false;                      // The TX result of the last request didn't come back yet
         bool _syncWaiterInUse = false;                // _waiterEventGroupBuf is used by a synchronous call
         Modbus::FrameMeta _meta;                      // Request metadata (no payload)
+        uint32_t _exchangeId = 0;                     // Interface exchange of the active request
         TickType_t _startTick = 0;                    // Deadline = _startTick + _timeoutTicks
 
         // Outputs of the active request

@@ -1638,7 +1638,7 @@ void test_transaction_kept_by_owner_until_released() {
     Modbus::Frame respB;
     volatile Modbus::Client::Result trackerB = Modbus::Client::NODATA;
     const auto startB = rawServerClientB.sendRequest(req, respB, (Modbus::Client::Result*)&trackerB);
-    rawServerClientIfc.releaseTransaction(&rawServerClientB, true);
+    rawServerClientIfc.release(UINT32_MAX, true); // An ID that isn't the active exchange
     const bool readyAfterForeignRelease = rawServerClientIfc.isReady();
     const auto stateA = trackerA;
 
@@ -1673,9 +1673,9 @@ void test_transaction_kept_by_owner_until_released() {
     Modbus::Logger::logln();
 }
 
-// Rule: A times out after its timer was armed, before its frame is queued; the frame is then sent
-// and claims the transaction. Its late TX result must release it & end the TCP transaction it
-// opened: B goes through right away, not after A's response or the 5 s safety timeout.
+// Rule: A times out after its timer was armed, before its frame is queued: its exchange ended, so
+// the frame is never sent, and the interface is free at once: B goes through right away & gets its
+// own response. A used to be sent late, opening a TCP transaction its TX result had to release.
 struct LateClaimJob {
     Modbus::Frame req;
     Modbus::Frame resp;
@@ -1685,9 +1685,9 @@ struct LateClaimJob {
 static StaticTask_t lateClaimJobTcb;
 static StackType_t lateClaimJobStack[4096];
 
-void test_late_claim_released_after_timeout_before_send() {
+void test_no_send_after_timeout_before_send() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_LATE_CLAIM_RELEASED_AFTER_TIMEOUT_BEFORE_SEND");
+    Modbus::Logger::logln("TEST_NO_SEND_AFTER_TIMEOUT_BEFORE_SEND");
 
     int listenSock = rawListen(RAW_SERVER_TEST_PORT);
     TEST_ASSERT_TRUE_MESSAGE(listenSock >= 0, "raw server listen failed");
@@ -1714,29 +1714,31 @@ void test_late_claim_released_after_timeout_before_send() {
     while (!rawServerClientIfc.entered && Modbus::TIME_MS() - t0 < 500) vTaskDelay(1);
     vTaskDelay(pdMS_TO_TICKS(RAW_SERVER_CLIENT_TIMEOUT_MS + 50)); // A's timer fires
     const Modbus::Client::Result aBeforeSend = a.tracker;
-    xSemaphoreGive(rawServerClientIfc.gate); // A's frame is queued, sent, claims the transaction
-
-    // A reaches the server (sent after its timeout: allowed), left unanswered
-    int peer = ::accept(listenSock, nullptr, nullptr);
-    uint8_t reqBytes[RAW_READ_HR_REQ_SIZE];
-    size_t gotA = 0;
-    if (peer >= 0) {
-        rawSetupPeer(peer);
-        gotA = rawRecvExact(peer, reqBytes, sizeof(reqBytes));
-    }
+    const bool readyWhileHeld = rawServerClientIfc.isReady(); // A's exchange ended with its timeout
+    xSemaphoreGive(rawServerClientIfc.gate); // A's frame reaches the interface after its timeout: refused
     t0 = Modbus::TIME_MS();
     while (!a.done && Modbus::TIME_MS() - t0 < 500) vTaskDelay(1);
     t0 = Modbus::TIME_MS();
     while (!rawServerClientIfc.isReady() && Modbus::TIME_MS() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(1));
     const uint32_t readyAfterMs = Modbus::TIME_MS() - t0;
 
-    // B goes through & gets its own response
+    // B goes through & gets its own response: A was never sent, B is the first frame received
     Modbus::Frame reqB = a.req;
     reqB.regAddress = 1;
     Modbus::Frame respB;
     volatile Modbus::Client::Result trackerB = Modbus::Client::NODATA;
     const auto startB = rawServerClientB.sendRequest(reqB, respB, (Modbus::Client::Result*)&trackerB);
-    size_t gotB = (peer >= 0) ? rawRecvExact(peer, reqBytes, sizeof(reqBytes)) : 0;
+    timeval acceptTimeout = { .tv_sec = 2, .tv_usec = 0 }; // Bounded if nothing connects
+    setsockopt(listenSock, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, sizeof(acceptTimeout));
+    int peer = ::accept(listenSock, nullptr, nullptr);
+    uint8_t reqBytes[RAW_READ_HR_REQ_SIZE];
+    size_t gotB = 0;
+    uint16_t firstAddr = 0xFFFF;
+    if (peer >= 0) {
+        rawSetupPeer(peer);
+        gotB = rawRecvExact(peer, reqBytes, sizeof(reqBytes));
+        if (gotB == RAW_READ_HR_REQ_SIZE) firstAddr = (uint16_t)((reqBytes[8] << 8) | reqBytes[9]);
+    }
     if (gotB == RAW_READ_HR_REQ_SIZE) {
         uint8_t respBytes[RAW_READ_HR_RESP_SIZE];
         rawBuildReadHrResponse(respBytes, rawTid(reqBytes), 0xBBBB);
@@ -1748,15 +1750,16 @@ void test_late_claim_released_after_timeout_before_send() {
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::ERR_TIMEOUT, aBeforeSend, "A didn't time out before its send");
+    TEST_ASSERT_TRUE_MESSAGE(readyWhileHeld, "interface busy after A's timeout, before its send");
     TEST_ASSERT_TRUE_MESSAGE(a.done, "A's send didn't return");
-    TEST_ASSERT_EQUAL_MESSAGE(RAW_READ_HR_REQ_SIZE, gotA, "A not sent");
-    TEST_ASSERT_TRUE_MESSAGE(readyAfterMs < 500, "interface kept busy by the transaction A's late send opened");
+    TEST_ASSERT_TRUE_MESSAGE(readyAfterMs < 500, "interface kept busy after A's timeout");
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, startB, "B refused");
     TEST_ASSERT_EQUAL_MESSAGE(RAW_READ_HR_REQ_SIZE, gotB, "B not sent");
+    TEST_ASSERT_EQUAL_MESSAGE(1, firstAddr, "A sent after its timeout");
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, trackerB);
     TEST_ASSERT_EQUAL_HEX16(0xBBBB, respB.data[0]);
 
-    Modbus::Logger::logln("TEST_LATE_CLAIM_RELEASED_AFTER_TIMEOUT_BEFORE_SEND - OK");
+    Modbus::Logger::logln("TEST_NO_SEND_AFTER_TIMEOUT_BEFORE_SEND - OK");
     Modbus::Logger::logln();
 }
 
@@ -1783,7 +1786,8 @@ void test_direct_send_refused_during_transaction() {
     // First frame: sent, left unanswered (transaction active)
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
                           .regAddress = 0, .regCount = 1, .exceptionCode = Modbus::NULL_EXCEPTION };
-    const auto first = rawServerClientIfc.sendFrame(req, 0, txCallback, &requester);
+    const uint32_t exchangeId = rawServerClientIfc.claimExchange(&requester);
+    const auto first = rawServerClientIfc.sendFrame(req, exchangeId, txCallback, &requester);
     int peer = ::accept(listenSock, nullptr, nullptr);
     uint8_t reqBytes[RAW_READ_HR_REQ_SIZE];
     size_t gotFirst = 0;
@@ -1797,13 +1801,13 @@ void test_direct_send_refused_during_transaction() {
 
     // Second frame from the same requester
     req.regAddress = 1;
-    const auto second = rawServerClientIfc.sendFrame(req, 0, txCallback, &requester);
+    const auto second = rawServerClientIfc.sendFrame(req, exchangeId, txCallback, &requester);
     vTaskDelay(pdMS_TO_TICKS(50));
     const uint32_t secondCallbacks = directSendCallbacks - callbacksAfterFirst;
     const auto secondResult = directSendLastResult;
     size_t gotSecond = (peer >= 0) ? rawRecvExact(peer, reqBytes, sizeof(reqBytes)) : 0;
 
-    rawServerClientIfc.releaseTransaction(&requester, true);
+    rawServerClientIfc.release(exchangeId, true);
     closeRawServer(peer, listenSock);
 
     TEST_ASSERT_START();
@@ -1983,11 +1987,12 @@ static void txCallbackProbeFn(ModbusInterface::IInterface::Result, void* ctx) {
 
 static TxCallbackProbe runTxCallbackProbe(const Modbus::Frame& frame) {
     TxCallbackProbe probe = { false, false };
-    if (rawServerClientIfc.sendFrame(frame, 0, txCallbackProbeFn, &probe) == ModbusInterface::IInterface::SUCCESS) {
+    const uint32_t exchangeId = rawServerClientIfc.claimExchange(&probe); // The probe requests like a Client
+    if (rawServerClientIfc.sendFrame(frame, exchangeId, txCallbackProbeFn, &probe) == ModbusInterface::IInterface::SUCCESS) {
         uint32_t t0 = Modbus::TIME_MS();
         while (!probe.called && Modbus::TIME_MS() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
     }
-    rawServerClientIfc.releaseTransaction(&probe, false); // The probe owns the transaction like a Client
+    rawServerClientIfc.release(exchangeId, false);
     return probe;
 }
 
@@ -4056,7 +4061,7 @@ void setup() {
     RUN_TEST(test_late_response_not_matched_to_next_request);
     RUN_TEST(test_client_rx_coalesced_responses);
     RUN_TEST(test_transaction_kept_by_owner_until_released);
-    RUN_TEST(test_late_claim_released_after_timeout_before_send);
+    RUN_TEST(test_no_send_after_timeout_before_send);
     RUN_TEST(test_direct_send_refused_during_transaction);
     RUN_TEST(test_client_no_late_write_after_reconnect);
     RUN_TEST(test_client_destroyed_while_interface_holds_request);

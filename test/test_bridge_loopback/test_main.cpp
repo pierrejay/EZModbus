@@ -1442,20 +1442,20 @@ void test_client_late_tx_result_gates_next() {
 }
 
 // ===================================================================================
-// TRANSACTION OWNER (client side): the requester owns the interface's transaction until it
-// releases it, at the end of its request; a given-up request aborts what's left of it.
-// OwnedMaster tracks the owner like the TCP & RTU interfaces, with barriers: sendFrame() held
-// at its entry, a synchronous send failure, a held TX result (ControlledMaster).
+// EXCHANGE (client side): the requester claims the interface's exchange before arming its timer
+// & holds it until it releases it, at the end of its request; a given-up request aborts what's
+// left of it. OwnedMaster tracks the exchange like the TCP & RTU interfaces, with barriers:
+// sendFrame() held at its entry, a synchronous send failure, a held TX result (ControlledMaster).
 // ===================================================================================
 
 struct OwnedMaster : public ControlledMaster {
-    OwnedMaster() { _tracksOwner = true; }
+    OwnedMaster() { _tracksExchange = true; }
 
     StaticSemaphore_t sendGateBuf;
     SemaphoreHandle_t sendGate = xSemaphoreCreateBinaryStatic(&sendGateBuf);
     volatile bool holdBeforeSend = false; // The next sendFrame() waits for sendGate at its entry
     volatile bool sendEntered = false;
-    volatile bool failNextSend = false;   // The next sendFrame() fails at once, once claimed
+    volatile bool failNextSend = false;   // The next sendFrame() fails at once
 
     Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
         if (holdBeforeSend) {
@@ -1463,22 +1463,29 @@ struct OwnedMaster : public ControlledMaster {
             sendEntered = true;
             xSemaphoreTake(sendGate, portMAX_DELAY);
         }
-        if (ownedByOther(ctx)) {
+        if (!isActiveExchange(exchangeId)) {
             if (txCallback) txCallback(ERR_BUSY, ctx);
             return ERR_BUSY;
         }
-        const bool claimed = claimTransaction(ctx);
         if (failNextSend) {
             failNextSend = false;
-            if (claimed) unclaimTransaction(ctx);
             if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
             return ERR_SEND_FAILED;
         }
         return ControlledMaster::sendFrame(frame, exchangeId, txCallback, ctx);
     }
-    bool isReady() override { return !isOwned(); }
-    void* owner() { return currentOwner(); }
-    Modbus::Mutex& ownerMutex() { return _ownerMutex; } // Held by a test: releases wait for it
+    // Responses are delivered like over RTU: with the active exchange
+    void transmitFrame(const Modbus::Frame& frame) { Dummy::transmitFrame(frame, activeExchange()); }
+    bool isReady() override { return activeExchange() == 0; }
+    void* owner() {
+        Modbus::Lock guard(_exchangeMutex);
+        return _exchangeId ? _exchangeCtx : nullptr;
+    }
+    Modbus::Mutex& exchangeMutex() { return _exchangeMutex; } // Held by a test: releases wait for it
+    bool sentFrame() { // A frame reached the master side (drains it)
+        Modbus::Frame frame;
+        return getReceivedFrame(frame);
+    }
 
     void resetOwned() {
         reset();
@@ -1486,8 +1493,10 @@ struct OwnedMaster : public ControlledMaster {
         sendEntered = false;
         failNextSend = false;
         xSemaphoreTake(sendGate, 0);
-        Modbus::Lock guard(_ownerMutex);
-        _owner = nullptr;
+        while (sentFrame()) {}
+        Modbus::Lock guard(_exchangeMutex);
+        _exchangeId = 0;
+        _exchangeCtx = nullptr;
     }
 };
 
@@ -1535,8 +1544,8 @@ static void ownerJobSend(OwnerJob& job) {
                               : job.client->sendRequest(LOCAL_BRIDGE_REQUEST, job.resp, (Modbus::Client::Result*)&job.tracker);
 }
 
-// A's timer fires after it was armed, before its frame is queued: A ends without owning the
-// transaction, then its frame claims it. Its TX result (always delivered) must release it.
+// A's timer fires after it was armed, before its frame is queued: A's exchange is released with
+// its timeout, and its frame, refused, is never sent. B goes through right away.
 static void runTimeoutBeforeSend(bool sync) {
     ownedMaster.resetOwned();
     ownedMaster.holdBeforeSend = true;
@@ -1554,10 +1563,12 @@ static void runTimeoutBeforeSend(bool sync) {
     startOwnerJob(a);
     bool held = waitFlag(ownedMaster.sendEntered, 500);
     vTaskDelay(pdMS_TO_TICKS(LOCAL_CLIENT_TIMEOUT_MS + 50)); // A's timer fires
-    xSemaphoreGive(ownedMaster.sendGate); // A's frame claims the transaction, its TX result follows
+    void* ownerWhileHeld = ownedMaster.owner();
+    xSemaphoreGive(ownedMaster.sendGate); // A's frame reaches the interface after its timeout
     bool aDone = waitFlag(a.done, 500);
     Modbus::Client::Result resultA = sync ? a.sendResult : a.tracker;
     void* ownerAfter = ownedMaster.owner();
+    bool aSent = ownedMaster.sentFrame();
     bool bServed = requesterServed(ownedMaster, *clientB, 0xB0B0);
     clientB->~Client();
     clientA->~Client();
@@ -1565,7 +1576,9 @@ static void runTimeoutBeforeSend(bool sync) {
     TEST_ASSERT_START();
     TEST_ASSERT_TRUE_MESSAGE(held && aDone, "A not held before its send");
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::ERR_TIMEOUT, resultA, "A should time out");
-    TEST_ASSERT_NULL_MESSAGE(ownerAfter, "transaction left claimed by a request that timed out before its send");
+    TEST_ASSERT_NULL_MESSAGE(ownerWhileHeld, "exchange kept by a request that timed out before its send");
+    TEST_ASSERT_NULL_MESSAGE(ownerAfter, "exchange left claimed by a request that timed out before its send");
+    TEST_ASSERT_FALSE_MESSAGE(aSent, "A sent after its timeout");
     TEST_ASSERT_TRUE_MESSAGE(bServed, "B not served after A");
 }
 
@@ -1614,7 +1627,7 @@ void test_owner_late_tx_result_spares_next() {
     TEST_ASSERT_EQUAL_MESSAGE(1, abortsAfter, "B's transaction aborted");
 }
 
-// The send fails at once once claimed: the claim is undone, A ends (TX failure, no abort)
+// The send fails at once: A ends (TX failure) & releases its exchange, without abort
 void test_owner_sync_send_failure_releases() {
     ownedMaster.resetOwned();
     ownedMaster.failNextSend = true;
@@ -1709,8 +1722,8 @@ void test_owner_response_before_tx_result_dropped() {
     TEST_ASSERT_EQUAL_HEX16(0xA0A0, resp.data[0]);
 }
 
-// Bridge: its timeout closes the request before its frame is queued (gateway exception), then
-// the frame claims the transaction: its TX result must release it, the next request goes through.
+// Bridge: its timeout closes the request before its frame is queued (gateway exception) & releases
+// its exchange: the frame, refused, is never sent, and the next request goes through.
 static ModbusInterface::Dummy ownerBridgeSlave;
 alignas(Modbus::Bridge) static uint8_t ownerBridgeStorage[sizeof(Modbus::Bridge)];
 
@@ -1728,9 +1741,11 @@ void test_owner_bridge_timeout_before_send() {
     startOwnerJob(inject);
     bool held = waitFlag(ownedMaster.sendEntered, 500);
     vTaskDelay(pdMS_TO_TICKS(LOCAL_BRIDGE_TIMEOUT_MS + 50)); // The bridge times out
+    void* ownerWhileHeld = ownedMaster.owner();
     xSemaphoreGive(ownedMaster.sendGate);
     bool injected = waitFlag(inject.done, 500);
     void* ownerAfter = ownedMaster.owner();
+    bool lateSent = ownedMaster.sentFrame();
     Modbus::Frame exception;
     bool gotException = ownerBridgeSlave.getReceivedFrame(exception);
 
@@ -1745,16 +1760,67 @@ void test_owner_bridge_timeout_before_send() {
     TEST_ASSERT_TRUE_MESSAGE(held && injected, "request not held before its send");
     TEST_ASSERT_TRUE_MESSAGE(gotException, "no gateway exception on timeout");
     TEST_ASSERT_EQUAL_HEX8(Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND, exception.exceptionCode);
-    TEST_ASSERT_NULL_MESSAGE(ownerAfter, "transaction left claimed by a request closed before its send");
+    TEST_ASSERT_NULL_MESSAGE(ownerWhileHeld, "exchange kept by a request closed before its send");
+    TEST_ASSERT_NULL_MESSAGE(ownerAfter, "exchange left claimed by a request closed before its send");
+    TEST_ASSERT_FALSE_MESSAGE(lateSent, "request sent after the bridge timed out");
     TEST_ASSERT_TRUE_MESSAGE(gotResponse, "next request not answered");
     TEST_ASSERT_EQUAL_HEX16(0xB0B0, forwarded.data[0]);
     TEST_ASSERT_NULL_MESSAGE(ownerAtEnd, "transaction not released after the forwarded response");
 }
 
+// A broadcast forwarded by the bridge holds the master side's exchange until its TX result, sent
+// or not: the interface is free afterwards, no answer goes back for it, the next request goes
+// through. The timer, still armed by the previous request, doesn't end a broadcast.
+void test_owner_bridge_broadcast_releases() {
+    ownedMaster.resetOwned();
+    Modbus::Frame frame;
+    while (ownerBridgeSlave.getReceivedFrame(frame)) {}
+    auto* bridge = new (ownerBridgeStorage) Modbus::Bridge(ownedMaster, ownerBridgeSlave, LOCAL_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    Modbus::Frame broadcast = { .type = Modbus::REQUEST, .fc = Modbus::WRITE_REGISTER, .slaveId = 0,
+                                .regAddress = WRITE_HOLDING_ADDR, .regCount = 1, .data = {} };
+    broadcast.data[0] = 0x1234;
+    ownerBridgeSlave.transmitFrame(broadcast); // Sent
+    bool sent = ownedMaster.sentFrame();
+    void* ownerAfterSent = ownedMaster.owner();
+    ownedMaster.failNextSend = true;
+    ownerBridgeSlave.transmitFrame(broadcast); // Failed send
+    void* ownerAfterFailure = ownedMaster.owner();
+    bool answered = ownerBridgeSlave.getReceivedFrame(frame);
+
+    ownerBridgeSlave.transmitFrame(LOCAL_BRIDGE_REQUEST); // Next request
+    ownedMaster.transmitFrame(localResponse(0xB0B0));
+    Modbus::Frame forwarded;
+    bool gotResponse = ownerBridgeSlave.getReceivedFrame(forwarded);
+
+    // Broadcast whose TX result is held past the timeout armed by the request just answered
+    ownedMaster.holdTx = true;
+    ownerBridgeSlave.transmitFrame(broadcast);
+    vTaskDelay(pdMS_TO_TICKS(LOCAL_BRIDGE_TIMEOUT_MS + 50));
+    void* ownerWhileHeld = ownedMaster.owner();
+    bool answeredOnTimeout = ownerBridgeSlave.getReceivedFrame(frame);
+    ownedMaster.holdTx = false;
+    ownedMaster.deliverTxResult(ModbusInterface::IInterface::SUCCESS);
+    void* ownerAfterHeld = ownedMaster.owner();
+    bridge->~Bridge();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_TRUE_MESSAGE(sent, "broadcast not forwarded");
+    TEST_ASSERT_NULL_MESSAGE(ownerAfterSent, "exchange left claimed after the broadcast was sent");
+    TEST_ASSERT_NULL_MESSAGE(ownerAfterFailure, "exchange left claimed after the broadcast failed");
+    TEST_ASSERT_FALSE_MESSAGE(answered, "answer sent back for a broadcast");
+    TEST_ASSERT_TRUE_MESSAGE(gotResponse, "next request not answered");
+    TEST_ASSERT_EQUAL_HEX16(0xB0B0, forwarded.data[0]);
+    TEST_ASSERT_TRUE_MESSAGE(ownerWhileHeld == bridge, "broadcast ended by the timer before its TX result");
+    TEST_ASSERT_FALSE_MESSAGE(answeredOnTimeout, "answer sent back for a broadcast on timeout");
+    TEST_ASSERT_NULL_MESSAGE(ownerAfterHeld, "exchange left claimed after the broadcast's TX result");
+}
+
 // Regression: the destructor read the pending request without the bridge's mutex. The timer had
 // just closed it and waited to release the transaction with an abort: the destructor released it
 // first, without abort, and the timer's abort found no owner (what was left of the request, e.g. a
-// frame not sent yet, wasn't aborted). The owner mutex holds the timer while the bridge is destroyed.
+// frame not sent yet, wasn't aborted). The exchange mutex holds the timer while the bridge is destroyed.
 struct BridgeDestroyer {
     Modbus::Bridge* bridge;
     volatile bool done;
@@ -1772,8 +1838,8 @@ void test_owner_bridge_destroyed_while_timeout_releases() {
     ownerBridgeSlave.transmitFrame(LOCAL_BRIDGE_REQUEST); // Forwarded: the bridge owns the transaction
     bool owned = (ownedMaster.owner() == bridge);
 
-    // The timer closes the request, then waits for the owner mutex to release the transaction
-    ownedMaster.ownerMutex().lock();
+    // The timer closes the request, then waits for the exchange mutex to release it
+    ownedMaster.exchangeMutex().lock();
     vTaskDelay(pdMS_TO_TICKS(LOCAL_BRIDGE_TIMEOUT_MS + 50));
 
     // Destroy the bridge meanwhile, from a task above the timer daemon (first to get the mutex)
@@ -1787,14 +1853,14 @@ void test_owner_bridge_destroyed_while_timeout_releases() {
     }, "bridgeDestroyer", sizeof(bridgeDestroyerStack) / sizeof(StackType_t), &destroyer,
        uxTaskPriorityGet(xTimerGetTimerDaemonTaskHandle()) + 1, bridgeDestroyerStack, &bridgeDestroyerTcb);
     vTaskDelay(pdMS_TO_TICKS(50));
-    ownedMaster.ownerMutex().unlock();
+    ownedMaster.exchangeMutex().unlock();
     bool destroyed = waitFlag(destroyer.done, 1000);
 
     TEST_ASSERT_START();
     TEST_ASSERT_TRUE_MESSAGE(owned, "bridge doesn't own its transaction");
     TEST_ASSERT_TRUE_MESSAGE(destroyed, "bridge destructor didn't return");
     TEST_ASSERT_EQUAL_MESSAGE(1, ownedMaster.aborts, "timeout's abort lost during the destruction");
-    TEST_ASSERT_NULL_MESSAGE(ownedMaster.owner(), "transaction left claimed");
+    TEST_ASSERT_NULL_MESSAGE(ownedMaster.owner(), "exchange left claimed");
 }
 
 // The bridge timeout must stay below the TCP server's transaction safety timeout: otherwise the
@@ -2135,6 +2201,7 @@ void setup() {
     RUN_TEST(test_owner_released_before_completion_callback);
     RUN_TEST(test_owner_response_before_tx_result_dropped);
     RUN_TEST(test_owner_bridge_timeout_before_send);
+    RUN_TEST(test_owner_bridge_broadcast_releases);
     RUN_TEST(test_owner_bridge_destroyed_while_timeout_releases);
     RUN_TEST(test_bridge_timeout_below_tcp_safety_timeout);
     RUN_TEST(test_custom_interface_abort_calls);

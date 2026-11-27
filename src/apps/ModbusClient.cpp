@@ -33,13 +33,15 @@ TickType_t timeoutToTicks(uint32_t timeoutMs) {
  * @param cb Completion callback (async w/ callback), nullptr otherwise
  * @param cbCtx Completion callback context
  * @param waiter Event group of a synchronous caller, nullptr otherwise
+ * @param exchangeId Set to the interface exchange to send the request with
  * @return SUCCESS if started (the caller then sends it), ERR_BUSY or ERR_TIMER_FAILURE otherwise
+ * @note The exchange is claimed before the timer is armed: its timeout can always release it
  * @note The timer is re-armed without waiting under _mutex: if its command can't be queued,
  *       nothing was published, so no event can observe the failed attempt
  */
 Client::Result Client::PendingRequest::start(const Modbus::Frame& request, Modbus::Frame* response,
                                              Result* tracker, ResponseCallback cb, void* cbCtx,
-                                             EventGroupHandle_t waiter) {
+                                             EventGroupHandle_t waiter, uint32_t& exchangeId) {
     Lock guard(_mutex);
     if (_active || _txPending) return ERR_BUSY;
 
@@ -47,9 +49,16 @@ Client::Result Client::PendingRequest::start(const Modbus::Frame& request, Modbu
         _timer = xTimerCreateStatic("ModbusTimeout", _timeoutTicks, pdFALSE, this, timeoutCallback, &_timerBuf);
         if (!_timer) return ERR_TIMER_FAILURE;
     }
+    const uint32_t id = _client->_interface.claimExchange(_client);
+    if (id == 0) return ERR_BUSY; // Another requester holds the interface
     _startTick = xTaskGetTickCount(); // Before re-arming: the timer can't expire before the deadline
-    if (xTimerChangePeriod(_timer, _timeoutTicks, 0) != pdPASS) return ERR_TIMER_FAILURE;
+    if (xTimerChangePeriod(_timer, _timeoutTicks, 0) != pdPASS) {
+        _client->_interface.release(id, false);
+        return ERR_TIMER_FAILURE;
+    }
 
+    _exchangeId = id;
+    exchangeId = id;
     _meta = Modbus::FrameMeta(request);
     _pResponse = response;
     _tracker = tracker;
@@ -71,12 +80,8 @@ void Client::PendingRequest::onTxResult(ModbusInterface::IInterface::Result resu
     {
         Lock guard(_mutex);
         _txPending = false;
-        if (!_active) {
-            // Already ended (e.g. timeout while the interface was reconnecting, or before the frame
-            // was queued): the transaction its frame claimed meanwhile is released here
-            _client->_interface.releaseLateClaim(_client);
-            return;
-        }
+        if (!_active) return; // Already ended (e.g. timeout): its exchange was released then
+
         if (result != ModbusInterface::IInterface::SUCCESS) {
             completion = finishLocked(ERR_TX_FAILED, nullptr);
         } else if (Modbus::isBroadcastId(_meta.slaveId)) {
@@ -163,7 +168,8 @@ void Client::PendingRequest::finishSyncWait(EventGroupHandle_t waiter) {
  *       woken below can send its next request right away
  */
 Client::PendingRequest::Completion Client::PendingRequest::finishLocked(Result result, const Modbus::Frame* response) {
-    _client->_interface.releaseTransaction(_client, result == ERR_TIMEOUT);
+    _client->_interface.release(_exchangeId, result == ERR_TIMEOUT);
+    _exchangeId = 0;
     if (response && _pResponse) *_pResponse = *response;
     if (_tracker) *_tracker = result; // After the response: whoever sees the result reads a complete response
     if (_waiterEventGroup) xEventGroupSetBits(_waiterEventGroup, SYNC_COMPLETION_BIT);
@@ -181,6 +187,13 @@ Client::PendingRequest::Completion Client::PendingRequest::finishLocked(Result r
     _cbCtx = nullptr;
     _waiterEventGroup = nullptr;
     return completion;
+}
+
+/* @brief Release the exchange of the active request, aborting what's left of it (destruction)
+ */
+void Client::PendingRequest::releaseExchange() {
+    Lock guard(_mutex);
+    if (_active) _client->_interface.release(_exchangeId, true);
 }
 
 /* @brief Drop the active request without completing it (destruction)
@@ -254,7 +267,7 @@ Client::~Client() {
     // The interface & the timeout timer must not call this object anymore: a request still
     // held by the interface is aborted (best effort), and its TX result waited for
     _interface.removeRcvCallbacks(this);
-    _interface.releaseTransaction(this, _pendingRequest.isActive());
+    _pendingRequest.releaseExchange();
     _interface.waitTxCallbackDone(this);
     _pendingRequest.deleteTimer();
     _pendingRequest.detach(); // A request still pending is dropped without completion
@@ -334,7 +347,8 @@ Client::Result Client::sendRequest(const Modbus::Frame& request,
         }
     }
 
-    Result startRes = _pendingRequest.start(request, &response, tracker, nullptr, nullptr, syncEvtGrp);
+    uint32_t exchangeId = 0;
+    Result startRes = _pendingRequest.start(request, &response, tracker, nullptr, nullptr, syncEvtGrp, exchangeId);
     if (startRes != SUCCESS) {
         if (syncEvtGrp) {
             vEventGroupDelete(syncEvtGrp);
@@ -344,7 +358,7 @@ Client::Result Client::sendRequest(const Modbus::Frame& request,
     }
 
     // A failure is reported through the TX callback (synchronously or not), which ends the request
-    bool sent = _interface.sendFrame(request, 0, staticHandleTxResult, this) == ModbusInterface::IInterface::SUCCESS;
+    bool sent = _interface.sendFrame(request, exchangeId, staticHandleTxResult, this) == ModbusInterface::IInterface::SUCCESS;
 
     // ---------- Asynchronous mode (userTracker != nullptr) ----------
     if (userTracker) {
@@ -389,13 +403,14 @@ Client::Result Client::sendRequest(const Modbus::Frame& request,
         return Error(ERR_BUSY, "interface busy or active pending request");
     }
 
-    Result startRes = _pendingRequest.start(request, nullptr, nullptr, cb, userCtx, nullptr);
+    uint32_t exchangeId = 0;
+    Result startRes = _pendingRequest.start(request, nullptr, nullptr, cb, userCtx, nullptr, exchangeId);
     if (startRes != SUCCESS) {
         return Error(startRes, "cannot start the request");
     }
 
     // A failure is reported through the TX callback (synchronously or not), which ends the request
-    if (_interface.sendFrame(request, 0, staticHandleTxResult, this) != ModbusInterface::IInterface::SUCCESS) {
+    if (_interface.sendFrame(request, exchangeId, staticHandleTxResult, this) != ModbusInterface::IInterface::SUCCESS) {
         return Error(ERR_TX_FAILED);
     }
     return Success();
