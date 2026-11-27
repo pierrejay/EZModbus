@@ -540,6 +540,7 @@ To make it work correctly, TCP manages the `slaveId` field as follows:
 In short, you don't have to worry about the `slaveId` field when starting a Modbus TCP server:
 
 * The server will accept any Unit ID in received requests, and will echo it back in the response
+* The server serves several TCP clients, one request at a time per connection: a second request on the same connection, sent before the first is answered, gets `SLAVE_DEVICE_BUSY`
 * The client will accept to send requests to hosts with any Unit ID value even above the Modbus RTU limit of 247
 
 When connecting a TCP interface to an EZModbus Bridge, the Unit ID received will become the `slaveId` on the RTU side, and vice-versa. A Unit ID 0 write is forwarded as an RTU broadcast, and gets no response on the TCP side.

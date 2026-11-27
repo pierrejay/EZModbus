@@ -76,6 +76,10 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
     * Can also be set per bridge in its constructor
     * Must be below `EZMODBUS_TCP_TXN_SAFETY_TIMEOUT`
     * Default: 1000
+* **`EZMODBUS_BRIDGE_QUEUE_SIZE`**
+    * Requests waiting their turn while the bridge forwards one (#); beyond, `SLAVE_DEVICE_BUSY`
+    * Each one takes a frame (~270 bytes) in the bridge
+    * Default: 4
 
 ### ModbusRTU.h
 
