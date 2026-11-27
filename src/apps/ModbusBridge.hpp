@@ -183,7 +183,7 @@ public:
         interface2.removeRcvCallbacks(this);
 
         // Configure the master interface callback to redirect to the slave
-        auto resSetCbMaster = masterInterface->setRcvCallback([](const Modbus::Frame& frame, void* ctx) {
+        auto resSetCbMaster = masterInterface->setRcvCallback([](const Modbus::Frame& frame, uint32_t /*exchangeId*/, void* ctx) {
             auto* self = static_cast<Bridge*>(ctx);
             if (frame.type == Modbus::RESPONSE) { // The master interface only sends responses back to the slave
                 self->forwardResponse(frame);
@@ -194,10 +194,10 @@ public:
         }
 
         // Configure the slave interface callback to redirect to the master
-        auto resSetCbSlave = slaveInterface->setRcvCallback([](const Modbus::Frame& frame, void* ctx) {
+        auto resSetCbSlave = slaveInterface->setRcvCallback([](const Modbus::Frame& frame, uint32_t exchangeId, void* ctx) {
             auto* self = static_cast<Bridge*>(ctx);
             if (frame.type == Modbus::REQUEST) { // The slave interface only forwards requests to the master
-                self->forwardRequest(frame);
+                self->forwardRequest(frame, exchangeId);
             }
         }, this);
         if (resSetCbSlave != ModbusInterface::IInterface::SUCCESS) {
@@ -226,6 +226,7 @@ private:
     bool _pendingActive = false;
     bool _txPending = false;       // TX result of the last forwarded request not back yet
     Modbus::FrameMeta _pending;
+    uint32_t _pendingUpstreamId = 0; // Exchange the pending request was received with on the slave side
     uint32_t _pendingStartMs = 0;
     TimerHandle_t _timer = nullptr;
     StaticTimer_t _timerBuf;
@@ -236,22 +237,23 @@ private:
 // ===================================================================================
 
     /* @brief Forward a request from the slave side to the master side
+     * @param upstreamId The exchange the request was received with: its answer goes back with it
      * @note Replies GATEWAY_PATH_UNAVAILABLE if the request can't be forwarded
      */
-    void forwardRequest(const Modbus::Frame& request) {
+    void forwardRequest(const Modbus::Frame& request, uint32_t upstreamId) {
         // The slave interface couldn't decode the request: answer its exception directly
         if (request.exceptionCode != Modbus::NULL_EXCEPTION) {
             if (!Modbus::isBroadcastId(request.slaveId)) {
                 Modbus::Frame exception;
                 Modbus::makeException(request, exception, request.exceptionCode);
-                slaveInterface->sendFrame(exception, nullptr, nullptr);
+                slaveInterface->sendFrame(exception, upstreamId, nullptr, nullptr);
             }
             return;
         }
 
         // No response expected for broadcasts: nothing to track
         if (Modbus::isBroadcastId(request.slaveId)) {
-            masterInterface->sendFrame(request, nullptr, nullptr);
+            masterInterface->sendFrame(request, 0, nullptr, nullptr);
             return;
         }
 
@@ -262,6 +264,7 @@ private:
             Lock guard(_pendingMutex);
             if (!_pendingActive && !_txPending) {
                 _pending = Modbus::FrameMeta(request);
+                _pendingUpstreamId = upstreamId;
                 _pendingStartMs = TIME_MS();
                 _pendingActive = true;
                 _txPending = true;
@@ -271,7 +274,7 @@ private:
         if (!admitted) {
             Modbus::Frame exception;
             Modbus::makeException(request, exception, Modbus::SLAVE_DEVICE_BUSY);
-            slaveInterface->sendFrame(exception, nullptr, nullptr);
+            slaveInterface->sendFrame(exception, upstreamId, nullptr, nullptr);
             return;
         }
 
@@ -282,7 +285,7 @@ private:
         }
 
         // The TX result comes through the callback, once per sendFrame() (synchronously or not)
-        masterInterface->sendFrame(request, [](ModbusInterface::IInterface::Result result, void* ctx) {
+        masterInterface->sendFrame(request, 0, [](ModbusInterface::IInterface::Result result, void* ctx) {
             static_cast<Bridge*>(ctx)->onTxResult(result, Modbus::GATEWAY_PATH_UNAVAILABLE);
         }, this);
     }
@@ -292,6 +295,7 @@ private:
      */
     void onTxResult(ModbusInterface::IInterface::Result result, Modbus::ExceptionCode ec) {
         Modbus::Frame exception;
+        uint32_t upstreamId = 0;
         {
             Lock guard(_pendingMutex);
             _txPending = false;
@@ -301,10 +305,10 @@ private:
                 masterInterface->releaseLateClaim(this);
                 return;
             }
-            if (result == ModbusInterface::IInterface::SUCCESS || !closePendingLocked(ec, exception, false)) return;
+            if (result == ModbusInterface::IInterface::SUCCESS || !closePendingLocked(ec, exception, upstreamId, false)) return;
         }
         Modbus::Debug::LOG_MSGF("Bridge: replying exception %s", Modbus::toString(ec));
-        slaveInterface->sendFrame(exception, nullptr, nullptr);
+        slaveInterface->sendFrame(exception, upstreamId, nullptr, nullptr);
     }
 
     /* @brief Forward a response from the master side to the slave side
@@ -319,6 +323,7 @@ private:
     void forwardResponse(const Modbus::Frame& response) {
         Modbus::Frame exception;
         bool valid;
+        uint32_t upstreamId = 0;
         {
             Lock guard(_pendingMutex);
             if (!_pendingActive || _txPending || response.slaveId != _pending.slaveId || response.fc != _pending.fc) {
@@ -328,19 +333,20 @@ private:
             valid = Modbus::hasRequestedCount(_pending, response);
             if (valid) {
                 _pendingActive = false;
+                upstreamId = _pendingUpstreamId;
                 masterInterface->releaseTransaction(this, false);
             } else {
-                closePendingLocked(Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND, exception, false);
+                closePendingLocked(Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND, exception, upstreamId, false);
             }
         }
         // The timer isn't stopped: its callback finds no expired request (stopping it here could
         // cancel the timer of a request forwarded meanwhile)
         if (!valid) {
             Modbus::Debug::LOG_MSG("Bridge: response quantity doesn't match the request, replying exception");
-            slaveInterface->sendFrame(exception, nullptr, nullptr);
+            slaveInterface->sendFrame(exception, upstreamId, nullptr, nullptr);
             return;
         }
-        slaveInterface->sendFrame(response, nullptr, nullptr);
+        slaveInterface->sendFrame(response, upstreamId, nullptr, nullptr);
     }
 
     /* @brief Timer callback: the device behind the bridge didn't answer in time */
@@ -358,25 +364,28 @@ private:
      */
     bool closePendingWithException(Modbus::ExceptionCode ec, bool onTimeout = false) {
         Modbus::Frame exception;
+        uint32_t upstreamId = 0;
         {
             Lock guard(_pendingMutex);
             if (!_pendingActive) return false; // Already answered
             if (onTimeout && TIME_MS() - _pendingStartMs < _timeoutMs) return false;
-            closePendingLocked(ec, exception, onTimeout); // Releases the transaction (aborted on timeout)
+            closePendingLocked(ec, exception, upstreamId, onTimeout); // Releases the transaction (aborted on timeout)
         }
         Modbus::Debug::LOG_MSGF("Bridge: replying exception %s", Modbus::toString(ec));
-        slaveInterface->sendFrame(exception, nullptr, nullptr);
+        slaveInterface->sendFrame(exception, upstreamId, nullptr, nullptr);
         return true;
     }
 
     /* @brief Close the pending request (if any) & build its exception response
+     * @param upstreamId Set to the exchange the exception answers (slave side)
      * @param abort True if the request is given up (timeout): what's left of it is aborted
      * @note Caller holds _pendingMutex, and sends the exception after releasing it
      * @return True if a pending request was closed
      */
-    bool closePendingLocked(Modbus::ExceptionCode ec, Modbus::Frame& exception, bool abort) {
+    bool closePendingLocked(Modbus::ExceptionCode ec, Modbus::Frame& exception, uint32_t& upstreamId, bool abort) {
         if (!_pendingActive) return false;
         _pendingActive = false;
+        upstreamId = _pendingUpstreamId;
         masterInterface->releaseTransaction(this, abort); // Non-blocking
         exception.clear();
         exception.type = Modbus::RESPONSE;

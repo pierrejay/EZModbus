@@ -171,6 +171,7 @@ RTU::Result RTU::setSilenceTimeBaud() {
 
 /* @brief Send a Modbus frame to the UART interface
  * @param frame: The frame to send
+ * @param exchangeId: The exchange the frame belongs to
  * @param txCallback: The callback to call with the result of the TX operation
  * @param ctx: Context pointer passed to callback
  * @return Success if the frame has been accepted & sent to the UART TX queue
@@ -178,7 +179,7 @@ RTU::Result RTU::setSilenceTimeBaud() {
  *       and puts it in the TX buffer. The caller must wait for the rxTxTask
  *       to send a notification with the result of the TX operation.
  */
-RTU::Result RTU::sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) {
+RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) {
     if (!_isInitialized) {
         if (txCallback) txCallback(ERR_NOT_INITIALIZED, ctx);
         return Error(ERR_NOT_INITIALIZED, "RTU interface not initialized");
@@ -384,7 +385,7 @@ RTU::Result RTU::processReceivedFrame(const ByteBuffer& frameBytes) {
     }
 
     Modbus::Debug::LOG_MSG("Transmitting frame to the application layer...");
-    notifyCallbacks(receivedFrame); 
+    notifyCallbacks(receivedFrame, 0);
 
     return Success();
 }

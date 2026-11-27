@@ -1028,7 +1028,7 @@ void test_bridge_begin_registers_once() {
     static DummyMaster masterSide;
     static uint8_t fillers[ModbusInterface::IInterface::MAX_RCV_CALLBACKS];
     for (auto& filler : fillers) {
-        slaveSide.setRcvCallback([](const Modbus::Frame&, void*) {}, &filler);
+        slaveSide.setRcvCallback([](const Modbus::Frame&, uint32_t, void*) {}, &filler);
     }
     alignas(Modbus::Bridge) static uint8_t storage[sizeof(Modbus::Bridge)];
     auto* bridge = new (storage) Modbus::Bridge(masterSide, slaveSide, LOCAL_BRIDGE_TIMEOUT_MS);
@@ -1182,13 +1182,13 @@ void test_bridge_rejects_read_response_with_wrong_count() {
 // completion callback), the second one ended B with A's failure.
 struct FailFirstSendMaster : public DummyMaster {
     bool failNext = true;
-    Result sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) override {
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
         if (failNext) {
             failNext = false;
             if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
             return ERR_SEND_FAILED;
         }
-        return DummyMaster::sendFrame(frame, txCallback, ctx);
+        return DummyMaster::sendFrame(frame, exchangeId, txCallback, ctx);
     }
 };
 static constexpr uint32_t LOCAL_CLIENT_LONG_TIMEOUT_MS = 500;
@@ -1263,8 +1263,8 @@ struct ControlledMaster : public DummyMaster {
     volatile bool holdTx = false;
     TxResultCallback heldTxCallback = nullptr;
     void* heldTxCtx = nullptr;
-    Result sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) override {
-        if (!holdTx) return DummyMaster::sendFrame(frame, txCallback, ctx);
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
+        if (!holdTx) return DummyMaster::sendFrame(frame, exchangeId, txCallback, ctx);
         heldTxCallback = txCallback;
         heldTxCtx = ctx;
         return SUCCESS;
@@ -1457,7 +1457,7 @@ struct OwnedMaster : public ControlledMaster {
     volatile bool sendEntered = false;
     volatile bool failNextSend = false;   // The next sendFrame() fails at once, once claimed
 
-    Result sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) override {
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
         if (holdBeforeSend) {
             holdBeforeSend = false;
             sendEntered = true;
@@ -1474,7 +1474,7 @@ struct OwnedMaster : public ControlledMaster {
             if (txCallback) txCallback(ERR_SEND_FAILED, ctx);
             return ERR_SEND_FAILED;
         }
-        return ControlledMaster::sendFrame(frame, txCallback, ctx);
+        return ControlledMaster::sendFrame(frame, exchangeId, txCallback, ctx);
     }
     bool isReady() override { return !isOwned(); }
     void* owner() { return currentOwner(); }

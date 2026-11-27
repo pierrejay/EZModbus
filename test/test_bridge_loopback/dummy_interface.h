@@ -24,7 +24,7 @@ public:
     Result begin() override { return Result::SUCCESS; }
     
     // Method from the abstract class
-    Result sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) override { 
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override { 
         Modbus::Debug::LOG_FRAME(frame, "Received frame from bridge");
         rcvFrames.push(frame);
         if (txCallback) txCallback(Result::SUCCESS, ctx);
@@ -32,9 +32,9 @@ public:
     }
     
     // Method to inject a frame in the bridge
-    void transmitFrame(const Modbus::Frame& frame) { 
+    void transmitFrame(const Modbus::Frame& frame, uint32_t exchangeId = 0) { 
         Modbus::Debug::LOG_FRAME(frame, "Transmitting frame to bridge"); 
-        notifyCallbacks(frame); 
+        notifyCallbacks(frame, exchangeId); 
     }
     
     bool isReady() override { return true; }

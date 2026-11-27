@@ -153,6 +153,7 @@ TCP::Result TCP::begin() {
 
 /* @brief Send a Modbus frame to the TCP interface.
  * @param frame The frame to send.
+ * @param exchangeId The exchange the frame belongs to.
  * @param txCallback The callback to call with the result.
  * @param ctx Context pointer passed to callback.
  * @return SUCCESS if the frame has been accepted & sent to the HAL
@@ -160,7 +161,7 @@ TCP::Result TCP::begin() {
  *       and puts it in the TX buffer. The caller must wait for the rxTxTask
  *       to send a notification with the result of the TX operation.
  */
-TCP::Result TCP::sendFrame(const Modbus::Frame &frame, TxResultCallback txCallback, void* ctx) {
+TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) {
     if (!_isInitialized) {
         if (txCallback) txCallback(ERR_NOT_INITIALIZED, ctx);
         return Error(ERR_NOT_INITIALIZED, "TCP interface not initialized");
@@ -415,7 +416,7 @@ TCP::Result TCP::handleDecodedFrame(const Modbus::Frame& frame, int socketNum, u
             // Ready again before notifying: a higher-priority caller woken by the response
             // may send its next request right away
             endTransaction();
-            notifyCallbacks(frame);
+            notifyCallbacks(frame, 0);
 
             Modbus::Debug::LOG_MSGF("Client received response for TID: %d on socket %d", transactionId, socketNum);
             return Success();
@@ -452,7 +453,7 @@ TCP::Result TCP::handleDecodedFrame(const Modbus::Frame& frame, int socketNum, u
 
         Modbus::Debug::LOG_MSGF("Server received request with MBAP_TID: %d from socket %d", transactionId, socketNum);
 
-        notifyCallbacks(frame);
+        notifyCallbacks(frame, 0);
 
         // Unit ID 0 left unanswered by the application (e.g. forwarded as a broadcast by a
         // gateway): end the transaction. A response queued meanwhile ends it once sent.

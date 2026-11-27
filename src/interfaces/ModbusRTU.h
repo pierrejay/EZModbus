@@ -80,7 +80,7 @@ public:
     Result begin() override;
     Result setSilenceTimeMs(uint32_t silenceTimeMs);
     Result setSilenceTimeBaud(); 
-    Result sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) override;
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override;
     bool isReady() override;
     void waitTxCallbackDone(void* ctx) override;
     TaskHandle_t getRxTxTaskHandle();

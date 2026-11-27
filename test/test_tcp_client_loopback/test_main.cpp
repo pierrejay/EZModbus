@@ -1478,13 +1478,13 @@ struct HeldTcp : public ModbusInterface::TCP {
     SemaphoreHandle_t gate = xSemaphoreCreateBinaryStatic(&gateBuf);
     volatile bool holdNext = false;
     volatile bool entered = false;
-    Result sendFrame(const Modbus::Frame& frame, TxResultCallback txCallback, void* ctx) override {
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
         if (holdNext) {
             holdNext = false;
             entered = true;
             xSemaphoreTake(gate, portMAX_DELAY);
         }
-        return ModbusInterface::TCP::sendFrame(frame, txCallback, ctx);
+        return ModbusInterface::TCP::sendFrame(frame, exchangeId, txCallback, ctx);
     }
 };
 HeldTcp rawServerClientIfc(rawServerClientHal, Modbus::CLIENT);
@@ -1783,7 +1783,7 @@ void test_direct_send_refused_during_transaction() {
     // First frame: sent, left unanswered (transaction active)
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
                           .regAddress = 0, .regCount = 1, .exceptionCode = Modbus::NULL_EXCEPTION };
-    const auto first = rawServerClientIfc.sendFrame(req, txCallback, &requester);
+    const auto first = rawServerClientIfc.sendFrame(req, 0, txCallback, &requester);
     int peer = ::accept(listenSock, nullptr, nullptr);
     uint8_t reqBytes[RAW_READ_HR_REQ_SIZE];
     size_t gotFirst = 0;
@@ -1797,7 +1797,7 @@ void test_direct_send_refused_during_transaction() {
 
     // Second frame from the same requester
     req.regAddress = 1;
-    const auto second = rawServerClientIfc.sendFrame(req, txCallback, &requester);
+    const auto second = rawServerClientIfc.sendFrame(req, 0, txCallback, &requester);
     vTaskDelay(pdMS_TO_TICKS(50));
     const uint32_t secondCallbacks = directSendCallbacks - callbacksAfterFirst;
     const auto secondResult = directSendLastResult;
@@ -1983,7 +1983,7 @@ static void txCallbackProbeFn(ModbusInterface::IInterface::Result, void* ctx) {
 
 static TxCallbackProbe runTxCallbackProbe(const Modbus::Frame& frame) {
     TxCallbackProbe probe = { false, false };
-    if (rawServerClientIfc.sendFrame(frame, txCallbackProbeFn, &probe) == ModbusInterface::IInterface::SUCCESS) {
+    if (rawServerClientIfc.sendFrame(frame, 0, txCallbackProbeFn, &probe) == ModbusInterface::IInterface::SUCCESS) {
         uint32_t t0 = Modbus::TIME_MS();
         while (!probe.called && Modbus::TIME_MS() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -2372,15 +2372,15 @@ void test_server_malformed_requests_exceptions() {
 static constexpr uint16_t ISOLATED_SERVER_TEST_PORT = 518;
 ModbusHAL::TCP isolatedServerHal(ISOLATED_SERVER_TEST_PORT);
 ModbusInterface::TCP isolatedServerIf(isolatedServerHal, Modbus::SERVER);
-static void (*isolatedServerApp)(const Modbus::Frame& request) = nullptr;
+static void (*isolatedServerApp)(const Modbus::Frame& request, uint32_t exchangeId) = nullptr;
 
-static void beginIsolatedServer(void (*app)(const Modbus::Frame& request)) {
+static void beginIsolatedServer(void (*app)(const Modbus::Frame& request, uint32_t exchangeId)) {
     isolatedServerApp = app;
     static bool initialized = false;
     if (initialized) return;
     TEST_ASSERT_TRUE(isolatedServerHal.begin());
-    isolatedServerIf.setRcvCallback([](const Modbus::Frame& request, void*) {
-        if (isolatedServerApp) isolatedServerApp(request);
+    isolatedServerIf.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void*) {
+        if (isolatedServerApp) isolatedServerApp(request, exchangeId);
     }, nullptr);
     TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, isolatedServerIf.begin());
     initialized = true;
@@ -2394,7 +2394,7 @@ void test_server_unencodable_response_exception() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_EXCEPTION");
 
-    beginIsolatedServer([](const Modbus::Frame& request) {
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         Modbus::Frame response;
         response.clear();
         response.type = Modbus::RESPONSE;
@@ -2402,7 +2402,7 @@ void test_server_unencodable_response_exception() {
         response.slaveId = request.slaveId;
         response.regAddress = request.regAddress;
         response.regCount = 0; // Invalid: can't be encoded
-        isolatedServerIf.sendFrame(response, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
     });
 
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2435,7 +2435,7 @@ void test_server_unanswered_unit_id_0_ends_transaction() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_SERVER_UNANSWERED_UNIT_ID_0_ENDS_TRANSACTION");
 
-    beginIsolatedServer([](const Modbus::Frame& request) {
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         if (request.slaveId == 0) return; // Silent
         Modbus::Frame response;
         response.clear();
@@ -2445,7 +2445,7 @@ void test_server_unanswered_unit_id_0_ends_transaction() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
     });
 
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2484,7 +2484,7 @@ void test_server_response_not_sent_to_reused_socket() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_SERVER_RESPONSE_NOT_SENT_TO_REUSED_SOCKET");
 
-    beginIsolatedServer([](const Modbus::Frame& request) {
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         vTaskDelay(pdMS_TO_TICKS(SOCKET_REUSE_HANDLER_DELAY_MS)); // Slow application
         Modbus::Frame response;
         response.clear();
@@ -2494,7 +2494,7 @@ void test_server_response_not_sent_to_reused_socket() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xAAAA;
-        isolatedServerIf.sendFrame(response, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
     });
 
     // Client A: request, then disconnect while the application is processing it
@@ -2534,7 +2534,7 @@ void test_server_safety_timeout_spares_queued_response() {
     Modbus::Logger::logln("TEST_SERVER_SAFETY_TIMEOUT_SPARES_QUEUED_RESPONSE");
 
     // A (address 1) is answered after the safety timeout, the others at once
-    beginIsolatedServer([](const Modbus::Frame& request) {
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         const bool slow = (request.regAddress == 1);
         if (slow) vTaskDelay(pdMS_TO_TICKS(QUEUED_RESPONSE_HANDLER_DELAY_MS));
         Modbus::Frame response;
@@ -2545,7 +2545,7 @@ void test_server_safety_timeout_spares_queued_response() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = slow ? 0xAAAA : 0xBBBB;
-        isolatedServerIf.sendFrame(response, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
     });
 
     int sockA = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2601,7 +2601,7 @@ void test_server_rx_reused_socket_mid_frame() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_SERVER_RX_REUSED_SOCKET_MID_FRAME");
 
-    beginIsolatedServer([](const Modbus::Frame& request) {
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         Modbus::Frame response;
         response.clear();
         response.type = Modbus::RESPONSE;
@@ -2610,7 +2610,7 @@ void test_server_rx_reused_socket_mid_frame() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
     });
 
     // Client A: start of a header, the interface waits for the rest
@@ -4016,7 +4016,7 @@ void setup() {
     // test (no Modbus::Server on top — the callback never responds).
     halForSafetyServer.begin();
     safetyServerIf.setRcvCallback(
-        [](const Modbus::Frame& /*frame*/, void* /*ctx*/) { safetyServerCbCount++; },
+        [](const Modbus::Frame& /*frame*/, uint32_t /*exchangeId*/, void* /*ctx*/) { safetyServerCbCount++; },
         nullptr);
     auto safetyIfRes = safetyServerIf.begin();
     if (safetyIfRes != ModbusInterface::IInterface::SUCCESS) {

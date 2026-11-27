@@ -195,11 +195,11 @@ private:
     // ===================================================================================
 
     // Request handlers
-    Result handleRequest(const Modbus::Frame& request, ModbusInterface::IInterface& sourceInterface);
+    Result handleRequest(const Modbus::Frame& request, uint32_t exchangeId, ModbusInterface::IInterface& sourceInterface);
     bool isAddressedToUs(const Modbus::Frame& request, ModbusInterface::IInterface& sourceInterface) const;
     Result handleRead(const Modbus::Frame& request, Modbus::Frame& response);
     Result handleWrite(const Modbus::Frame& request, Modbus::Frame& response);
-    Result sendResponse(const Modbus::Frame& response, ModbusInterface::IInterface& targetInterface);
+    Result sendResponse(const Modbus::Frame& response, uint32_t exchangeId, ModbusInterface::IInterface& targetInterface);
 
     // Find helpers
     
