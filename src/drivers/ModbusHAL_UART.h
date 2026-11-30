@@ -17,6 +17,12 @@
 #include <HardwareSerial.h> // For Arduino compatibility
 #endif
 
+// ESP-IDF < 5 (e.g. Arduino-ESP32 2.x) has no LP-UART and no SOC_UART_HP_NUM: every port is an
+// HP port. Without this, `#if SOC_UART_HP_NUM > 1` reads 0 and Serial1/Serial2 are not recognized.
+#ifndef SOC_UART_HP_NUM
+    #define SOC_UART_HP_NUM SOC_UART_NUM
+#endif
+
 #ifndef EZMODBUS_HAL_UART_EVT_Q_SIZE // UART event queue size (# of events)
     #define EZMODBUS_HAL_UART_EVT_Q_SIZE 20
 #endif
