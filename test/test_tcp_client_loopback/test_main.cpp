@@ -1763,9 +1763,90 @@ void test_no_send_after_timeout_before_send() {
     Modbus::Logger::logln();
 }
 
-// Rule: a client-side interface sends nothing while a transaction is active, whoever sends (direct
-// API, same requester included): refused at once, its TX callback reports it, nothing reaches the
-// server. It used to be sent, then reported ERR_BUSY.
+// Rule: a bridge forwarding to a TCP client goes on with its queue after a timeout. R1 is left
+// unanswered & times out; R2, queued behind it, is forwarded right after. It got
+// GATEWAY_PATH_UNAVAILABLE (the whole queue did): the TCP transaction of R1 was still open until
+// the interface task handled R1's abort, and the client interface refused R2 meanwhile.
+struct InjectingSlave : public ModbusInterface::IInterface {
+    InjectingSlave() { _role = Modbus::SLAVE; }
+    Result begin() override { return SUCCESS; }
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
+        last = frame;
+        lastId = exchangeId;
+        answers = answers + 1;
+        if (txCallback) txCallback(SUCCESS, ctx);
+        return SUCCESS;
+    }
+    bool isReady() override { return true; }
+    void inject(const Modbus::Frame& frame, uint32_t exchangeId) { notifyCallbacks(frame, exchangeId); }
+    Modbus::Frame last;
+    uint32_t lastId = 0;
+    volatile uint32_t answers = 0;
+};
+static InjectingSlave bridgeSlaveSide;
+alignas(Modbus::Bridge) static uint8_t tcpMasterBridgeStorage[sizeof(Modbus::Bridge)];
+static constexpr uint32_t TCP_MASTER_BRIDGE_TIMEOUT_MS = 300;
+
+void test_bridge_tcp_master_queue_after_timeout() {
+    Modbus::Logger::logln();
+    Modbus::Logger::logln("TEST_BRIDGE_TCP_MASTER_QUEUE_AFTER_TIMEOUT");
+
+    int listenSock = rawListen(RAW_SERVER_TEST_PORT);
+    TEST_ASSERT_TRUE_MESSAGE(listenSock >= 0, "raw server listen failed");
+    beginRawServerClient();
+    bridgeSlaveSide.answers = 0;
+    auto* bridge = new (tcpMasterBridgeStorage) Modbus::Bridge(rawServerClientIfc, bridgeSlaveSide, TCP_MASTER_BRIDGE_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge->begin());
+
+    Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
+                          .regAddress = 0, .regCount = 1, .exceptionCode = Modbus::NULL_EXCEPTION };
+    bridgeSlaveSide.inject(req, 1); // R1: forwarded, left unanswered
+    req.regAddress = 1;
+    bridgeSlaveSide.inject(req, 2); // R2: queued
+
+    timeval acceptTimeout = { .tv_sec = 2, .tv_usec = 0 }; // Bounded if nothing connects
+    setsockopt(listenSock, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, sizeof(acceptTimeout));
+    int peer = ::accept(listenSock, nullptr, nullptr);
+    uint8_t reqBytes[RAW_READ_HR_REQ_SIZE];
+    size_t gotR1 = 0, gotR2 = 0;
+    uint16_t r2Addr = 0xFFFF;
+    if (peer >= 0) {
+        rawSetupPeer(peer);
+        gotR1 = rawRecvExact(peer, reqBytes, sizeof(reqBytes));
+        // R1 times out, then R2 must come (receive timeout 1 s, after the bridge timeout)
+        vTaskDelay(pdMS_TO_TICKS(TCP_MASTER_BRIDGE_TIMEOUT_MS));
+        gotR2 = rawRecvExact(peer, reqBytes, sizeof(reqBytes));
+        if (gotR2 == RAW_READ_HR_REQ_SIZE) {
+            r2Addr = (uint16_t)((reqBytes[8] << 8) | reqBytes[9]);
+            uint8_t respBytes[RAW_READ_HR_RESP_SIZE];
+            rawBuildReadHrResponse(respBytes, rawTid(reqBytes), 0xBBBB);
+            rawSendAll(peer, respBytes, sizeof(respBytes));
+        }
+    }
+    uint32_t t0 = Modbus::TIME_MS();
+    while (bridgeSlaveSide.answers < 2 && Modbus::TIME_MS() - t0 < TCP_MASTER_BRIDGE_TIMEOUT_MS * 3) vTaskDelay(pdMS_TO_TICKS(5));
+    const uint32_t answers = bridgeSlaveSide.answers;
+    const Modbus::Frame lastAnswer = bridgeSlaveSide.last;
+    const uint32_t lastId = bridgeSlaveSide.lastId;
+    bridge->~Bridge();
+    closeRawServer(peer, listenSock);
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL_MESSAGE(RAW_READ_HR_REQ_SIZE, gotR1, "R1 not forwarded");
+    TEST_ASSERT_EQUAL_MESSAGE(RAW_READ_HR_REQ_SIZE, gotR2, "R2 not forwarded after R1's timeout");
+    TEST_ASSERT_EQUAL(1, r2Addr);
+    TEST_ASSERT_EQUAL_MESSAGE(2, answers, "R1's timeout & R2's response not both answered");
+    TEST_ASSERT_EQUAL_MESSAGE(Modbus::NULL_EXCEPTION, lastAnswer.exceptionCode, "R2 answered with an exception");
+    TEST_ASSERT_EQUAL_HEX16(0xBBBB, lastAnswer.data[0]);
+    TEST_ASSERT_EQUAL(2, lastId);
+
+    Modbus::Logger::logln("TEST_BRIDGE_TCP_MASTER_QUEUE_AFTER_TIMEOUT - OK");
+    Modbus::Logger::logln();
+}
+
+// Rule: a client-side interface sends nothing more for an exchange while its transaction is active
+// (direct API): refused at once, its TX callback reports it, nothing reaches the server. It used
+// to be sent, then reported ERR_BUSY.
 static volatile uint32_t directSendCallbacks = 0;
 static volatile ModbusInterface::IInterface::Result directSendLastResult = ModbusInterface::IInterface::NODATA;
 
@@ -4278,6 +4359,7 @@ void setup() {
     RUN_TEST(test_client_rx_coalesced_responses);
     RUN_TEST(test_transaction_kept_by_owner_until_released);
     RUN_TEST(test_no_send_after_timeout_before_send);
+    RUN_TEST(test_bridge_tcp_master_queue_after_timeout);
     RUN_TEST(test_direct_send_refused_during_transaction);
     RUN_TEST(test_client_no_late_write_after_reconnect);
     RUN_TEST(test_client_destroyed_while_interface_holds_request);
