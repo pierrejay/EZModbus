@@ -197,8 +197,10 @@ TCP::Result TCP::sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxRe
             break;
         }
 
-        // Client: one transaction at a time, whoever sends (it would be sent, then fail to begin)
-        if (_role == Modbus::CLIENT && _currentTransaction.active) {
+        // Client: one transaction at a time (a frame would be sent, then fail to begin its own).
+        // A transaction left by an ended exchange doesn't count: that exchange was released with an
+        // abort, posted before this frame's signal, so the task closes it before sending this frame
+        if (_role == Modbus::CLIENT && _currentTransaction.active && _currentTransaction.exchangeId == exchangeId) {
             failure = ERR_BUSY; failureDesc = "transaction in progress";
             break;
         }
