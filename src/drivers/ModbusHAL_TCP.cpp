@@ -486,41 +486,8 @@ void TCP::runTcpTask() {
             Lock guard(_socketsMutex);
             if (!_isRunning) break; // Check flag again after acquiring lock
 
-            // 1. Handle new connections for server
-            if (_isServer && _listenSocket != -1 && FD_ISSET(_listenSocket, &readfds)) {
-                Modbus::Debug::LOG_MSGF("Activity on listen socket %d", _listenSocket);
-                sockaddr_in client_addr;
-                socklen_t client_len = sizeof(client_addr);
-                int new_socket = ::accept(_listenSocket, (struct sockaddr*)&client_addr, &client_len);
-
-                if (new_socket >= 0) {
-                    if (_activeSocketCount < MAX_ACTIVE_SOCKETS) {
-                        // Set new socket to non-blocking
-                        int flags = fcntl(new_socket, F_GETFL, 0);
-                        if (flags != -1 && fcntl(new_socket, F_SETFL, flags | O_NONBLOCK) != -1) {
-                            enableKeepAlive(new_socket);
-                            _activeConnIds[_activeSocketCount] = newConnectionIdLocked();
-                            _activeSockets[_activeSocketCount++] = new_socket;
-                            char client_ip[INET_ADDRSTRLEN];
-                            inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, INET_ADDRSTRLEN);
-                            Modbus::Debug::LOG_MSGF("New connection from %s on socket %d. Active clients: %d", client_ip, new_socket, static_cast<int>(_activeSocketCount));
-                        } else {
-                            Modbus::Debug::LOG_MSGF("Failed to set new client socket %d to non-blocking, errno: %d. Closing.", new_socket, errno);
-                            ::close(new_socket);
-                        }
-                    } else {
-                        Modbus::Debug::LOG_MSGF("Max clients (%d) reached. Rejecting new connection from socket %d.", MAX_ACTIVE_SOCKETS, new_socket);
-                        ::close(new_socket);
-                    }
-                } else {
-                    if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                         Modbus::Debug::LOG_MSGF("accept() failed on listen socket %d, errno: %d", _listenSocket, errno);
-                         // Potentially a serious issue with the listen socket, consider re-init or stopping.
-                    }
-                }
-            }
-
-            // 2. Simply check which sockets have data to read
+            // 1. Check which sockets have data to read, before any new connection: an idle socket
+            // that just received data, or one closed meanwhile, must count for the room it takes
             // Build the list of sockets to check for data
             int sockets_to_check[MAX_ACTIVE_SOCKETS + 1];
             size_t check_count = 0;
@@ -545,6 +512,8 @@ void TCP::runTcpTask() {
  
                 if (peek > 0) {
                     no_data_read = false;  // We have data!
+                    // Server: sockets_to_check mirrors _activeSockets (nothing added or removed before the loop ends)
+                    if (_isServer) _activeLastRxMs[idx] = TIME_MS();
                     // Never block while holding _socketsMutex (sendMsg() needs it). If the
                     // queue is full, the event is dropped: the data stays in the socket and
                     // select() will signal it again.
@@ -567,6 +536,39 @@ void TCP::runTcpTask() {
             for (size_t i = 0; i < remove_count; ++i) {
                 closeSocket(sockets_to_remove[i]);
             }
+
+            // 2. Handle new connections for server
+            if (_isServer && _listenSocket != -1 && FD_ISSET(_listenSocket, &readfds)) {
+                Modbus::Debug::LOG_MSGF("Activity on listen socket %d", _listenSocket);
+                sockaddr_in client_addr;
+                socklen_t client_len = sizeof(client_addr);
+                int new_socket = ::accept(_listenSocket, (struct sockaddr*)&client_addr, &client_len);
+
+                if (new_socket >= 0) {
+                    // Set new socket to non-blocking
+                    int flags = fcntl(new_socket, F_GETFL, 0);
+                    if (flags == -1 || fcntl(new_socket, F_SETFL, flags | O_NONBLOCK) == -1) {
+                        Modbus::Debug::LOG_MSGF("Failed to set new client socket %d to non-blocking, errno: %d. Closing.", new_socket, errno);
+                        ::close(new_socket);
+                    } else if (_activeSocketCount >= MAX_ACTIVE_SOCKETS && !evictIdlestLocked()) {
+                        Modbus::Debug::LOG_MSGF("Max clients (%d) reached. Rejecting new connection from socket %d.", MAX_ACTIVE_SOCKETS, new_socket);
+                        ::close(new_socket);
+                    } else {
+                        enableKeepAlive(new_socket);
+                        _activeConnIds[_activeSocketCount] = newConnectionIdLocked();
+                        _activeLastRxMs[_activeSocketCount] = TIME_MS();
+                        _activeSockets[_activeSocketCount++] = new_socket;
+                        char client_ip[INET_ADDRSTRLEN];
+                        inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, INET_ADDRSTRLEN);
+                        Modbus::Debug::LOG_MSGF("New connection from %s on socket %d. Active clients: %d", client_ip, new_socket, static_cast<int>(_activeSocketCount));
+                    }
+                } else {
+                    if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                         Modbus::Debug::LOG_MSGF("accept() failed on listen socket %d, errno: %d", _listenSocket, errno);
+                         // Potentially a serious issue with the listen socket, consider re-init or stopping.
+                    }
+                }
+            }
  
             // Anti-spin: if select() says OK but no socket has data
             if (activity > 0 && no_data_read) {
@@ -586,6 +588,25 @@ void TCP::runTcpTask() {
     } // while (_isRunning)
 }
 
+bool TCP::evictIdlestLocked() {
+    if (EVICT_IDLE_MS == 0) return false;
+    const uint32_t now = TIME_MS();
+    size_t idlest = MAX_ACTIVE_SOCKETS;
+    uint32_t idlestMs = 0;
+    for (size_t i = 0; i < _activeSocketCount; ++i) {
+        const uint32_t idleMs = now - _activeLastRxMs[i];
+        if (idleMs >= EVICT_IDLE_MS && idleMs >= idlestMs) {
+            idlest = i;
+            idlestMs = idleMs;
+        }
+    }
+    if (idlest == MAX_ACTIVE_SOCKETS) return false;
+    Modbus::Debug::LOG_MSGF("Max clients (%d) reached. Closing socket %d, idle for %lu ms, for the new connection.",
+                            MAX_ACTIVE_SOCKETS, _activeSockets[idlest], (unsigned long)idlestMs);
+    closeSocket(_activeSockets[idlest]);
+    return true;
+}
+
 void TCP::closeSocket(int sock) {
     // Assumes _socketsMutex is held by caller if necessary, or called during stop()
     // For runTcpTask, it should be called within the _socketsMutex lock.
@@ -598,6 +619,7 @@ void TCP::closeSocket(int sock) {
                 for (size_t j = i; j + 1 < _activeSocketCount; ++j) {
                     _activeSockets[j] = _activeSockets[j + 1];
                     _activeConnIds[j] = _activeConnIds[j + 1];
+                    _activeLastRxMs[j] = _activeLastRxMs[j + 1];
                 }
                 --_activeSocketCount;
                 Modbus::Debug::LOG_MSGF("Removed socket %d from active server clients. Count: %d", sock, static_cast<int>(_activeSocketCount));

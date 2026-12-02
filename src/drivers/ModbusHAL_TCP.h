@@ -34,6 +34,9 @@
 #ifndef EZMODBUS_HAL_TCP_KEEPALIVE_CNT // TCP keepalive: unanswered probes before the connection is closed (#)
     #define EZMODBUS_HAL_TCP_KEEPALIVE_CNT 3
 #endif
+#ifndef EZMODBUS_HAL_TCP_EVICT_IDLE_S // TCP server, all sockets taken: a new connection replaces the one idle the longest, if idle for at least this time (s), 0 refuses it
+    #define EZMODBUS_HAL_TCP_EVICT_IDLE_S 30
+#endif
 
 
 namespace ModbusHAL {
@@ -53,6 +56,10 @@ public:
     static constexpr int KEEPALIVE_IDLE_S = EZMODBUS_HAL_TCP_KEEPALIVE_IDLE_S;
     static constexpr int KEEPALIVE_INTVL_S = EZMODBUS_HAL_TCP_KEEPALIVE_INTVL_S;
     static constexpr int KEEPALIVE_CNT = EZMODBUS_HAL_TCP_KEEPALIVE_CNT;
+    // Server with all its sockets taken: a new connection replaces the one that hasn't sent anything
+    // for the longest time, if for EVICT_IDLE_MS at least (a client that leaks connections can't lock
+    // the server out). Above the longest response time, a connection with a request in progress isn't idle
+    static constexpr uint32_t EVICT_IDLE_MS = (uint32_t)EZMODBUS_HAL_TCP_EVICT_IDLE_S * 1000;
 
     // Recovery configuration constants
     static constexpr int MAX_SELECT_ERRORS = 5;               // Max select() errors before long sleep
@@ -127,6 +134,7 @@ private:
     bool setupClientSocket(const char* serverIP, uint16_t port);
     void closeSocket(int sock);
     void cleanupDeadSockets();  // Clean up dead sockets (EBADF recovery)
+    bool evictIdlestLocked();   // Caller holds _socketsMutex: true if a socket was closed to make room
 
     // Internal state
     TaskHandle_t _tcpTaskHandle;
@@ -135,6 +143,7 @@ private:
     // Fixed-size storage for active sockets (used in server mode)
     int _activeSockets[MAX_ACTIVE_SOCKETS] = {0};
     uint32_t _activeConnIds[MAX_ACTIVE_SOCKETS] = {0}; // Connection ID of each active socket
+    uint32_t _activeLastRxMs[MAX_ACTIVE_SOCKETS] = {0}; // Last time each active socket received data
     uint32_t _clientConnId = 0;                         // Connection ID of the client socket
     uint32_t _lastConnId = 0;
     uint32_t newConnectionIdLocked();                   // Caller holds _socketsMutex
