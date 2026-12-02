@@ -2854,6 +2854,120 @@ void test_server_closed_connection_purged() {
     Modbus::Logger::logln();
 }
 
+// A client leaking connections took all the sockets of a server with idle ones: every new
+// connection was refused, the server locked out until that client went away. When all the sockets
+// are taken, a new connection replaces the one idle the longest, if idle for EVICT_IDLE_MS at least:
+// never otherwise (none idle long enough, or the server not full)
+static bool rawServed(int sock, uint16_t tid, uint16_t addr) {
+    uint8_t req[RAW_READ_HR_REQ_SIZE];
+    rawBuildReadHrRequest(req, tid, addr);
+    uint8_t resp[RAW_READ_HR_RESP_SIZE];
+    if (sock < 0 || !rawSendAll(sock, req, sizeof(req))) return false;
+    return rawRecvAdu(sock, resp, sizeof(resp)) == sizeof(resp) && rawTid(resp) == tid
+           && rawReadHrRespValue(resp) == 0xA000 + addr;
+}
+
+static bool rawClosedByPeer(int sock, uint32_t waitMs) {
+    const uint32_t t0 = Modbus::TIME_MS();
+    do {
+        uint8_t b;
+        if (::recv(sock, &b, 1, MSG_DONTWAIT) == 0) return true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    } while (Modbus::TIME_MS() - t0 < waitMs);
+    return false;
+}
+
+static bool waitSocketCount(ModbusHAL::TCP& hal, size_t count, uint32_t waitMs) {
+    const uint32_t t0 = Modbus::TIME_MS();
+    while (hal.getActiveSocketCount() != count && Modbus::TIME_MS() - t0 < waitMs) vTaskDelay(pdMS_TO_TICKS(5));
+    return hal.getActiveSocketCount() == count;
+}
+
+void test_hal_server_full_evicts_idle_connection() {
+    Modbus::Logger::logln();
+    Modbus::Logger::logln("TEST_HAL_SERVER_FULL_EVICTS_IDLE_CONNECTION");
+    constexpr size_t N = ModbusHAL::TCP::MAX_ACTIVE_SOCKETS;
+    if (ModbusHAL::TCP::EVICT_IDLE_MS == 0) TEST_IGNORE_MESSAGE("eviction disabled");
+    if (N < 4) TEST_IGNORE_MESSAGE("needs 4 sockets at least");
+
+    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
+        isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId, nullptr, nullptr);
+    });
+    const bool emptyAtStart = waitSocketCount(isolatedServerHal, 0, 2000); // Previous tests' sockets closed
+
+    // All the sockets taken. socks[0] never sends anything (leaked), socks[1] goes silent after 10 s,
+    // the others are polled every 5 s
+    int socks[N];
+    bool connected = true;
+    for (size_t i = 0; i < N; i++) {
+        socks[i] = rawConnect(ISOLATED_SERVER_TEST_PORT);
+        connected = connected && socks[i] >= 0;
+    }
+    const bool full = waitSocketCount(isolatedServerHal, N, 1000);
+
+    // None idle long enough: a new connection is refused, nobody closed
+    int early = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    const bool earlyServed = rawServed(early, 0x2300, 3);
+    if (early >= 0) ::close(early);
+    const size_t socketsAfterEarly = isolatedServerHal.getActiveSocketCount();
+
+    // Until socks[1] has been idle for EVICT_IDLE_MS too: nobody closed meanwhile
+    bool pollsServed = true;
+    uint16_t tid = 0x2310;
+    const uint32_t tFull = Modbus::TIME_MS();
+    while (Modbus::TIME_MS() - tFull < ModbusHAL::TCP::EVICT_IDLE_MS + 12000) {
+        const bool socks1Polled = Modbus::TIME_MS() - tFull < 10000;
+        for (size_t i = socks1Polled ? 1 : 2; i < N; i++) pollsServed = pollsServed && rawServed(socks[i], tid++, (uint16_t)i);
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    const bool idleOpenWhileNotNeeded = !rawClosedByPeer(socks[0], 0) && !rawClosedByPeer(socks[1], 0)
+                                        && isolatedServerHal.getActiveSocketCount() == N;
+
+    // The server not full: a new connection takes the free socket, nobody closed
+    ::close(socks[N - 1]);
+    socks[N - 1] = -1;
+    const bool freed = waitSocketCount(isolatedServerHal, N - 1, 1000);
+    int fill = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    const bool fillServed = rawServed(fill, 0x23E0, 5);
+    const bool idleOpenWhenRoom = !rawClosedByPeer(socks[0], 200) && !rawClosedByPeer(socks[1], 0);
+
+    // Full again: each new connection replaces the one idle the longest
+    int late1 = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    const bool late1Served = rawServed(late1, 0x23F0, 6);
+    const bool idlestClosed = rawClosedByPeer(socks[0], 1000) && !rawClosedByPeer(socks[1], 0);
+    int late2 = rawConnect(ISOLATED_SERVER_TEST_PORT);
+    const bool late2Served = rawServed(late2, 0x23F1, 7);
+    const bool nextIdlestClosed = rawClosedByPeer(socks[1], 1000);
+    bool activeServed = true;
+    for (size_t i = 2; i < N - 1; i++) activeServed = activeServed && rawServed(socks[i], tid++, (uint16_t)i);
+    activeServed = activeServed && rawServed(fill, 0x23E1, 5) && rawServed(late1, 0x23F2, 6) && rawServed(late2, 0x23F3, 7);
+    const size_t socketsAtEnd = isolatedServerHal.getActiveSocketCount();
+
+    for (int sock : {fill, late1, late2}) if (sock >= 0) ::close(sock);
+    for (size_t i = 0; i < N; i++) if (socks[i] >= 0) ::close(socks[i]);
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_TRUE_MESSAGE(emptyAtStart, "sockets left by previous tests");
+    TEST_ASSERT_TRUE_MESSAGE(connected, "raw connect failed");
+    TEST_ASSERT_TRUE_MESSAGE(full, "not all the sockets taken");
+    TEST_ASSERT_FALSE_MESSAGE(earlyServed, "new connection served while none was idle long enough");
+    TEST_ASSERT_EQUAL_MESSAGE(N, socketsAfterEarly, "a connection closed for a refused one");
+    TEST_ASSERT_TRUE_MESSAGE(pollsServed, "polled connection not served");
+    TEST_ASSERT_TRUE_MESSAGE(idleOpenWhileNotNeeded, "idle connection closed while no room was needed");
+    TEST_ASSERT_TRUE_MESSAGE(freed, "closed connection not released");
+    TEST_ASSERT_TRUE_MESSAGE(fillServed, "new connection not served while a socket was free");
+    TEST_ASSERT_TRUE_MESSAGE(idleOpenWhenRoom, "idle connection closed while a socket was free");
+    TEST_ASSERT_TRUE_MESSAGE(late1Served, "new connection not served (server full)");
+    TEST_ASSERT_TRUE_MESSAGE(idlestClosed, "not the connection idle the longest closed");
+    TEST_ASSERT_TRUE_MESSAGE(late2Served, "second new connection not served");
+    TEST_ASSERT_TRUE_MESSAGE(nextIdlestClosed, "next idle connection not closed");
+    TEST_ASSERT_TRUE_MESSAGE(activeServed, "active connection closed");
+    TEST_ASSERT_EQUAL_MESSAGE(N, socketsAtEnd, "unexpected socket count");
+
+    Modbus::Logger::logln("TEST_HAL_SERVER_FULL_EVICTS_IDLE_CONNECTION - OK");
+    Modbus::Logger::logln();
+}
+
 // Rule: one response per transaction. An application answering twice (e.g. two receive callbacks
 // on the same server interface) gets its second response refused: the client receives one only.
 static volatile ModbusInterface::IInterface::Result secondResponseResult;
@@ -4379,6 +4493,7 @@ void setup() {
     RUN_TEST(test_server_one_response_per_transaction);
     RUN_TEST(test_server_transactions_per_connection);
     RUN_TEST(test_server_closed_connection_purged);
+    RUN_TEST(test_hal_server_full_evicts_idle_connection);
     RUN_TEST(test_server_rx_reused_socket_mid_frame);
     RUN_TEST(test_hal_rx_notifications_never_block_send);
     RUN_TEST(test_hal_tcp_keepalive);

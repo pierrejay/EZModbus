@@ -139,6 +139,11 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 * **`EZMODBUS_HAL_TCP_KEEPALIVE_CNT`**
     * TCP keepalive: unanswered probes before the connection is closed (#)
     * Default: 3
+* **`EZMODBUS_HAL_TCP_EVICT_IDLE_S`**
+    * TCP server with all its sockets taken: a new connection replaces the one that hasn't sent anything for the longest time, if for at least this time (s). 0 refuses the new connection
+    * A client that leaks connections (reconnects without closing the old ones) can't lock the server out. A connection is never closed while there is room
+    * Keep it above the longest response time (Bridge: (queue size + 1) × downstream timeout)
+    * Default: 30
 
 ### ModbusDebug.hpp
 
