@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/ModbusCore.h"
+#include "core/ModbusRequestToken.hpp"
 #include "utils/ModbusDebug.hpp"
 
 #include <sys/socket.h>
@@ -110,6 +111,8 @@ public:
     bool isServerRunning() const;
     bool isClientConnected();
     bool isConnectionAlive(int socketNum, uint32_t connId);
+    // Server only. Bind while dispatching a request on the TCP task.
+    Modbus::RequestStatus* watchRequest(int socketNum, uint32_t connId, uint32_t exchangeId);
     bool isReady();
 
     // Get HAL configuration mode (server/client/uninit)
@@ -141,6 +144,7 @@ private:
     std::atomic<uint32_t> _tcpTaskParked{0}; // Set by the task once it no longer uses this object (see stop())
     QueueHandle_t _rxQueue;
     // Fixed-size storage for active sockets (used in server mode)
+    ConnectionRequests<MAX_ACTIVE_SOCKETS> _requests;
     int _activeSockets[MAX_ACTIVE_SOCKETS] = {0};
     uint32_t _activeConnIds[MAX_ACTIVE_SOCKETS] = {0}; // Connection ID of each active socket
     uint32_t _activeLastRxMs[MAX_ACTIVE_SOCKETS] = {0}; // Last time each active socket received data

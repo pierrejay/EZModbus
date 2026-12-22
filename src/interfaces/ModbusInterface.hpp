@@ -6,8 +6,12 @@
 #pragma once
 
 #include "core/ModbusCore.h"
-#include "core/ModbusCodec.hpp"
+#include "core/ModbusExchange.hpp"
 #include "utils/ModbusDebug.hpp"
+
+#ifndef EZMODBUS_RESPONSE_TIMEOUT_MS
+    #define EZMODBUS_RESPONSE_TIMEOUT_MS 1000
+#endif
 
 namespace ModbusInterface {
 
@@ -29,7 +33,7 @@ namespace ModbusInterface {
     public:
 
         // Define max number of registered callbacks stored
-        // (number of instances of applications like ModbusClient & ModbusServer
+        // (number of applications receiving server requests
         // that can share the same interface)
         static constexpr uint8_t MAX_RCV_CALLBACKS = 5; 
 
@@ -129,22 +133,8 @@ namespace ModbusInterface {
          */
         virtual Result begin() = 0;
 
-        /* @brief Send a frame with TX callback
-         * @param frame The frame to send
-         * @param exchangeId The exchange the frame belongs to (a response: the ID its request was
-         *        received with)
-         * @param txCallback Callback to call when TX completes (optional)
-         * @param ctx Internal context pointer passed to callback (optional)
-         * @return The result of the operation
-         * @note Contract: each call invokes txCallback exactly once, whatever the result (before
-         *       returning when it fails at once, from the interface task otherwise)
-         * @note Contract: txCallback returns before the response to this frame is delivered to the
-         *       receive callbacks (Client & Bridge drop a response whose request's TX result isn't back)
-         * @note Contract: a response is delivered with the exchange ID its request was sent with
-         * @note Client side, interfaces tracking the exchange (TCP, RTU): the request is sent with the
-         *       ID claimExchange() returned, until release(); meanwhile, other requesters get ERR_BUSY
-         *       and don't receive its response. A frame whose exchange isn't active is refused
-         */
+        // Server replies use the ID supplied to the receive callback. A supplied
+        // TX callback runs exactly once, including on immediate failure.
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
                                  TxResultCallback txCallback = nullptr, void* ctx = nullptr) = 0;
 
@@ -153,51 +143,35 @@ namespace ModbusInterface {
          */
         virtual bool isReady() = 0;
         
-        /* @brief Abort current transaction (transport cleanup, called by release())
-         * @note Called when a request is given up (timeout, destruction while active)
-         * @note Default implementation is no-op for stateless transports
-         * @note Contract: short & non-blocking, never calls the application back nor takes its
-         *       locks (the Client releases under its own mutex)
-         */
-        virtual void abortCurrentTransaction() {};
-
-        /* @brief Client side: claim the exchange of a request, before sending it
-         * @param ctx The requester (gets the response)
-         * @return The exchange ID to send the request with, 0 if another requester holds the
-         *         interface (ERR_BUSY)
-         * @note Claimed before the requester arms its timeout: a timeout can always release it
-         * @note Interfaces not tracking the exchange (custom ones): a new ID, the interface isn't held
-         */
-        uint32_t claimExchange(void* ctx) {
-            Lock guard(_exchangeMutex);
-            if (_tracksExchange && _exchangeId != 0) return 0;
-            if (++_lastExchangeId == 0) _lastExchangeId = 1; // Wraps around, skipping 0
-            if (_tracksExchange) {
-                _exchangeId = _lastExchangeId;
-                _exchangeCtx = ctx;
-            }
-            return _lastExchangeId;
+        // Initiators share one FIFO. The caller owns the Exchange until close()
+        // returns and must keep this interface alive throughout that interval.
+        Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
+                                        Modbus::Exchange::ResponseCallback cb = nullptr,
+                                        void* ctx = nullptr, Modbus::RequestToken upstream = {}) {
+            using E = Modbus::Exchange;
+            if (_role != Modbus::MASTER || !getRxTxTaskHandle()) return E::ERR_NOT_INITIALIZED;
+            if (request.type != Modbus::REQUEST ||
+                ModbusCodec::isValidFrame(request, _extendedSlaveIds) != ModbusCodec::SUCCESS)
+                return E::ERR_INVALID_FRAME;
+            if (!_exchanges.submit(slot, request, cb, ctx, upstream)) return E::ERR_BUSY;
+            wakeExchange();
+            return E::SUCCESS;
         }
 
-        /* @brief Client side: end of the requester's exchange
-         * @param exchangeId The ID claimExchange() returned
-         * @param abort True if the request is given up (timeout, destruction while active): what's
-         *        left of it (frame not sent yet, response awaited) is aborted before another
-         *        requester can claim the interface. False once it completed (response, TX failure)
-         * @note No effect unless exchangeId is the active exchange (a requester can't release nor
-         *       abort another's); interfaces not tracking the exchange: only the abort, if requested
-         */
-        void release(uint32_t exchangeId, bool abort) {
-            Lock guard(_exchangeMutex);
-            if (!_tracksExchange) {
-                if (abort) abortCurrentTransaction();
-                return;
-            }
-            if (exchangeId == 0 || exchangeId != _exchangeId) return;
-            if (abort) abortCurrentTransaction(); // Before another requester can claim
-            _exchangeId = 0;
-            _exchangeCtx = nullptr;
+        bool onInterfaceTask() { return xTaskGetCurrentTaskHandle() == getRxTxTaskHandle(); }
+        virtual TaskHandle_t getRxTxTaskHandle() { return nullptr; }
+        bool available(const Modbus::Exchange& slot) { return _exchanges.available(slot); }
+        Modbus::Exchange::Result wait(Modbus::Exchange& slot, TickType_t ticks, Modbus::Frame& out) {
+            return _exchanges.wait(slot, ticks, out);
         }
+        template<class Slot>
+        void close(Slot* slots, size_t count = 1) {
+            configASSERT(!onInterfaceTask());
+            _exchanges.close(slots, count);
+        }
+
+        // A transport without connection tracking only needs to echo the ID.
+        virtual Modbus::RequestToken watchExchange(uint32_t id) { return {nullptr, id}; }
 
         /* @brief Server side: check that the request of an exchange can still be answered
          * @param exchangeId The ID the request was received with
@@ -254,21 +228,12 @@ namespace ModbusInterface {
          * @param frame The frame to notify
          * @param exchangeId The exchange the frame belongs to
          * @return The result of the operation
-         * @note Client side, interfaces tracking the exchange: only the requester of the active
-         *       exchange gets the response, and only if it belongs to it
          */
         Result notifyCallbacks(const Modbus::Frame& frame, uint32_t exchangeId) {
             Lock guard(_callbackMutex);  // Lock with max timeout
-            const bool toRequester = (_role == Modbus::MASTER && _tracksExchange);
-            void* requester = nullptr;
-            if (toRequester) {
-                Lock exGuard(_exchangeMutex);
-                if (exchangeId == 0 || exchangeId != _exchangeId) return Error(ERR_NO_CALLBACKS, "response to an ended exchange");
-                requester = _exchangeCtx;
-            }
             bool hasCallback = false;
             for (const auto& cb : _rcvCallbacks) {
-                if (cb.fn && (!toRequester || cb.ctx == requester)) {
+                if (cb.fn) {
                     hasCallback = true;
                     cb.fn(frame, exchangeId, cb.ctx);
                     Modbus::Debug::LOG_MSG("Callback notified");
@@ -293,27 +258,13 @@ namespace ModbusInterface {
 
     protected:
 
-        // Client side exchange, for the derived classes that track it (_tracksExchange set in their
-        // constructor). _exchangeMutex is taken last: lock order requester's lock, TX lock, exchange,
-        // abort's own locks.
+        explicit IInterface(uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS)
+            : _exchanges(Modbus::timeoutTicks(responseMs)) {}
 
-        /* @brief Check that an exchange ID is the active one (a frame of an ended exchange isn't sent) */
-        bool isActiveExchange(uint32_t exchangeId) {
-            Lock guard(_exchangeMutex);
-            return exchangeId != 0 && exchangeId == _exchangeId;
-        }
-
-        /* @brief The active exchange ID, 0 if none */
-        uint32_t activeExchange() {
-            Lock guard(_exchangeMutex);
-            return _exchangeId;
-        }
-
-        bool _tracksExchange = false;
-        uint32_t _exchangeId = 0;       // Active exchange, 0 if none
-        void* _exchangeCtx = nullptr;   // Its requester
-        uint32_t _lastExchangeId = 0;   // Last ID given (wraps around, skipping 0)
-        Mutex _exchangeMutex;
+        // For an initiating transport the task services this queue on wake,
+        // incoming frames and timeout. Server-only transports need no wake.
+        virtual void wakeExchange() {}
+        Modbus::ExchangeQueue _exchanges;
 
         // Callback for spontaneous messages & lock to protect against concurrent access
         // (derived interfaces only call them through notifyCallbacks(): removeRcvCallbacks() relies on it)

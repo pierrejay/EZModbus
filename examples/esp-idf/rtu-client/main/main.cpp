@@ -213,7 +213,6 @@ static void readSetpoints_Sync(ModbusClient& client)
     };
 
     // Send request and wait for response
-    // (tracker not provided -> waits until response received or timeout)
     ModbusFrame response;
     auto result = client.sendRequest(request, response);
 
@@ -261,40 +260,23 @@ static void readAlarms_Async(ModbusClient& client)
         .data       = {}
     };
 
-    // Create frame for response and status tracker
-    ModbusFrame response;
-    ModbusClient::Result tracker;
-
-    // Send request asynchronously
-    // (tracker provided -> returns immediately after transfer started)
-    auto result = client.sendRequest(request, response, &tracker);
-
+    // Copy or consume the reply before returning from the interface task.
+    auto result = client.sendRequest(request, [](ModbusClient::Result status,
+                                                 const Modbus::Frame* response, void*) {
+        if (!response) {
+            ESP_LOGE(TAG_TASK, "Alarm read failed (%s)", ModbusClient::toString(status));
+            return;
+        }
+        if (response->exceptionCode != Modbus::NULL_EXCEPTION) {
+            ESP_LOGE(TAG_TASK, "Modbus exception (%s)", Modbus::toString(response->exceptionCode));
+            return;
+        }
+        unsigned active = 0;
+        for (size_t i = 0; i < response->regCount; ++i) active += response->getCoil(i);
+        ESP_LOGI(TAG_TASK, "Active alarms %u", active);
+    });
     if (result != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Failed to start alarm read: %s", ModbusClient::toString(result));
-        return;
-    }
-
-    ESP_LOGI(TAG_TASK, "Alarm read request sent. Waiting for completion...");
-
-    // Wait for the request to complete
-    // (usually this is done in another task/function)
-    while (tracker == ModbusClient::NODATA) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Check if the request was successful
-    if (tracker != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Failed to start alarm read: %s", ModbusClient::toString(tracker));
-        return;
-    } else if (response.exceptionCode != Modbus::NULL_EXCEPTION) {
-        ESP_LOGE(TAG_TASK, "Modbus exception reading alarms: %s", Modbus::toString(response.exceptionCode));
-        return;
-    }
-
-    // Print all alarm states
-    ESP_LOGI(TAG_TASK, "Alarm read complete!");
-    for (size_t i = 0; i < response.regCount; ++i) {
-        ESP_LOGI(TAG_TASK, "Alarm %d: %s", (int)i, response.getCoil(i) ? "ACTIVE" : "inactive");
+        ESP_LOGE(TAG_TASK, "Alarm request refused (%s)", ModbusClient::toString(result));
     }
 }
 

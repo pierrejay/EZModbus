@@ -98,6 +98,7 @@ void TCP::stop() {
         }
         for (size_t i = 0; i < _activeSocketCount; ++i) {
             int sock = _activeSockets[i];
+            _requests.disconnect(_activeConnIds[i]);
             Modbus::Debug::LOG_MSGF("Closing active client socket %d", sock);
             ::close(sock);
         }
@@ -611,6 +612,7 @@ void TCP::closeSocket(int sock) {
     // Assumes _socketsMutex is held by caller if necessary, or called during stop()
     // For runTcpTask, it should be called within the _socketsMutex lock.
     Modbus::Debug::LOG_MSGF("Closing socket %d.", sock);
+    if (_isServer) _requests.disconnect(connectionIdLocked(sock));
     ::close(sock);
     if (_isServer) {
         for (size_t i = 0; i < _activeSocketCount; ++i) {
@@ -776,6 +778,12 @@ bool TCP::isConnectionAlive(int socketNum, uint32_t connId) {
     if (connId == 0) return false;
     Lock guard(_socketsMutex);
     return connectionIdLocked(socketNum) == connId;
+}
+
+Modbus::RequestStatus* TCP::watchRequest(int socketNum, uint32_t connId, uint32_t exchangeId) {
+    Lock guard(_socketsMutex);
+    if (!_isServer || !connId || connectionIdLocked(socketNum) != connId) return nullptr;
+    return _requests.bind(connId, exchangeId);
 }
 
 bool TCP::isReady() {
