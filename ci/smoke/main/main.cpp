@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
-#include <vector>
+#include <atomic>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -104,13 +104,14 @@ ModbusTCP tcpGatewayMaster(halGatewayCli, Modbus::CLIENT);
 #define NB_IR    10
 #define HR32_ADDR 200 // 2-register Word behind handlers
 #define SLOW_ADDR 300 // Input register whose handler outlasts the tcpDirect timeout
-volatile uint16_t coils[NB_COILS];
-volatile uint16_t dis[NB_DI];
-volatile uint16_t hrs[NB_HR];
-volatile uint16_t irs[NB_IR];
-uint32_t hr32 = 0;
+std::atomic<bool> coils[NB_COILS];
+std::atomic<bool> dis[NB_DI];
+std::atomic<uint16_t> hrs[NB_HR];
+std::atomic<uint16_t> irs[NB_IR];
+std::atomic<uint32_t> hr32{0};
+std::atomic<uint16_t> extra{77};
 
-Modbus::StaticWordStore<NB_COILS + NB_DI + NB_HR + NB_IR + 3> store; // +2-register Word, slow Word, runtime Word
+Modbus::WordStore<NB_COILS + NB_DI + NB_HR + NB_IR + 3> store; // +2-register Word, slow Word, extra cell
 ModbusServer server({ &rtuSlave, &tcpSlave }, store, SLAVE_ID);
 ModbusBridge bridge(tcpBridgeSlave, rtuMaster);
 ModbusClient tcpDirect(tcpDirectMaster, DIRECT_TIMEOUT_MS);
@@ -146,75 +147,62 @@ static void section(const char* name) { printf("-- %s\n", name); }
 // SERVER SETUP
 // ===================================================================================
 
-static Modbus::ExceptionCode readHr32(const Modbus::Word&, uint16_t* out, void* ctx) {
-    const uint32_t v = *static_cast<uint32_t*>(ctx);
+static Modbus::ExceptionCode readHr32(const Modbus::Word& word, uint16_t* out, const Modbus::RequestInfo&) {
+    const uint32_t v = *word.ctx<std::atomic<uint32_t>>();
     out[0] = (uint16_t)(v >> 16);
     out[1] = (uint16_t)(v & 0xFFFF);
     return Modbus::NULL_EXCEPTION;
 }
 
-static Modbus::ExceptionCode writeHr32(const uint16_t* in, const Modbus::Word&, void* ctx) {
-    *static_cast<uint32_t*>(ctx) = ((uint32_t)in[0] << 16) | in[1];
+static Modbus::ExceptionCode writeHr32(const Modbus::Word& word, const uint16_t* in, const Modbus::RequestInfo&) {
+    *word.ctx<std::atomic<uint32_t>>() = ((uint32_t)in[0] << 16) | in[1];
     return Modbus::NULL_EXCEPTION;
 }
 
-static Modbus::ExceptionCode readSlow(const Modbus::Word&, uint16_t* out, void*) {
+static Modbus::ExceptionCode readSlow(const Modbus::Word&, uint16_t* out, const Modbus::RequestInfo&) {
     vTaskDelay(pdMS_TO_TICKS(SLOW_HANDLER_MS));
     out[0] = 0x5A5A;
     return Modbus::NULL_EXCEPTION;
 }
 
 static bool setupServer() {
-    // Coils through the array overload, holding registers through the vector one
-    static Modbus::Word coilWords[NB_COILS];
-    for (int i = 0; i < NB_COILS; i++) {
-        coils[i] = (i % 3 == 0);
-        coilWords[i] = { .type = Modbus::COIL, .startAddr = (uint16_t)i, .nbRegs = 1, .value = &coils[i] };
+    for (uint16_t i = 0; i < NB_COILS; ++i) {
+        coils[i] = i % 3 == 0;
+        if (store.add({Modbus::COIL, i, coils[i]}) != ModbusServer::SUCCESS) return false;
     }
-    if (server.addWords(coilWords, NB_COILS) != ModbusServer::SUCCESS) return false;
-
-    std::vector<Modbus::Word> hrWords;
-    for (int i = 0; i < NB_HR; i++) {
+    for (uint16_t i = 0; i < NB_HR; ++i) {
         hrs[i] = 10 + i;
-        hrWords.push_back({ .type = Modbus::HOLDING_REGISTER, .startAddr = (uint16_t)i, .nbRegs = 1, .value = &hrs[i] });
+        if (store.add({Modbus::HOLDING_REGISTER, i, hrs[i]}) != ModbusServer::SUCCESS) return false;
     }
-    if (server.addWords(hrWords) != ModbusServer::SUCCESS) return false;
-
-    for (int i = 0; i < NB_DI; i++) {
-        dis[i] = (i % 2);
-        if (server.addWord({ .type = Modbus::DISCRETE_INPUT, .startAddr = (uint16_t)i, .nbRegs = 1, .value = &dis[i] }) != ModbusServer::SUCCESS) return false;
+    for (uint16_t i = 0; i < NB_DI; ++i) {
+        dis[i] = i % 2;
+        if (store.add({Modbus::DISCRETE_INPUT, i, dis[i]}) != ModbusServer::SUCCESS) return false;
     }
-    for (int i = 0; i < NB_IR; i++) {
+    for (uint16_t i = 0; i < NB_IR; ++i) {
         irs[i] = 1000 + i;
-        if (server.addWord({ .type = Modbus::INPUT_REGISTER, .startAddr = (uint16_t)i, .nbRegs = 1, .value = &irs[i] }) != ModbusServer::SUCCESS) return false;
+        if (store.add({Modbus::INPUT_REGISTER, i, irs[i]}) != ModbusServer::SUCCESS) return false;
     }
-
-    Modbus::Word w32 = { .type = Modbus::HOLDING_REGISTER, .startAddr = HR32_ADDR, .nbRegs = 2 };
-    w32.readHandler = readHr32;
-    w32.writeHandler = writeHr32;
-    w32.userCtx = &hr32;
-    if (server.addWord(w32) != ModbusServer::SUCCESS) return false;
-
-    Modbus::Word slow = { .type = Modbus::INPUT_REGISTER, .startAddr = SLOW_ADDR, .nbRegs = 1 };
-    slow.readHandler = readSlow;
-    return server.addWord(slow) == ModbusServer::SUCCESS;
+    return store.add({Modbus::HOLDING_REGISTER, HR32_ADDR, 2, readHr32, writeHr32, &hr32}) == ModbusServer::SUCCESS &&
+           store.add({Modbus::INPUT_REGISTER, SLOW_ADDR, 1, readSlow}) == ModbusServer::SUCCESS &&
+           store.add({Modbus::HOLDING_REGISTER, 400, extra}) == ModbusServer::SUCCESS;
 }
 
-// Runtime store changes (server running)
 static void testStore() {
     section("word store");
-    static volatile uint16_t extra = 77;
-    Modbus::Word overlap = { .type = Modbus::HOLDING_REGISTER, .startAddr = HR32_ADDR + 1, .nbRegs = 1, .value = &extra };
-    ModbusServer::Result res = server.addWord(overlap);
-    CHECK(res == ModbusServer::ERR_WORD_OVERLAP, "overlapping Word: %s", ModbusServer::toString(res));
-    CHECK(server.getWord(Modbus::HOLDING_REGISTER, HR32_ADDR + 1).startAddr == HR32_ADDR, "getWord inside a Word");
-    res = server.addWord({ .type = Modbus::HOLDING_REGISTER, .startAddr = 400, .nbRegs = 1, .value = &extra });
-    CHECK(res == ModbusServer::SUCCESS, "Word added at runtime: %s", ModbusServer::toString(res));
+#ifndef CONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS
+    // Exercise a real allocation failure with C++ exceptions disabled. The
+    // byte count fits size_t but exceeds the available RAM on both boards.
+    Modbus::WordStore oversized(64u * 1024 * 1024 / sizeof(Modbus::Word));
+    CHECK(oversized.freeze() == ModbusServer::ERR_NO_MEMORY, "store allocation failure");
+#endif
+    const auto res = store.add({Modbus::HOLDING_REGISTER, 401, extra});
+    CHECK(res == ModbusServer::ERR_WORD_FROZEN, "frozen store: %s", ModbusServer::toString(res));
+    extra = 78;
     uint16_t v = 0;
     Modbus::ExceptionCode exc;
     ModbusClient::Result rd = tcpDirect.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 400, 1, &v, &exc);
-    CHECK_OK(rd, exc, "read runtime Word");
-    CHECK(v == 77, "runtime Word: %u", v);
+    CHECK_OK(rd, exc, "read updated cell");
+    CHECK(v == 78, "updated cell: %u", v);
 }
 
 // ===================================================================================
@@ -239,7 +227,7 @@ static void testReadWrite(ModbusClient& c, const char* path) {
 
     res = c.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 0, NB_HR, regs, &exc); // 125 registers: longest frame
     CHECK_OK(res, exc, "read 125 holding registers");
-    for (int i = 0; i < NB_HR; i++) CHECK(regs[i] == hrs[i], "holding register %d: %u != %u", i, regs[i], hrs[i]);
+    for (int i = 0; i < NB_HR; i++) CHECK(regs[i] == hrs[i].load(), "holding register %d: %u != %u", i, regs[i], hrs[i].load());
 
     res = c.read(SLAVE_ID, Modbus::INPUT_REGISTER, 3, 1, regs, &exc);
     CHECK_OK(res, exc, "read input register");
@@ -260,12 +248,12 @@ static void testReadWrite(ModbusClient& c, const char* path) {
     const uint16_t single = 0xBEEF;
     res = c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 5, 1, &single, &exc);
     CHECK_OK(res, exc, "write register");
-    CHECK(hrs[5] == 0xBEEF, "holding register 5: 0x%04X", hrs[5]);
+    CHECK(hrs[5].load() == 0xBEEF, "holding register 5: 0x%04X", hrs[5].load());
 
     for (int i = 0; i < 123; i++) regs[i] = (uint16_t)(0x1000 + i); // 123 registers: max write
     res = c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 2, 123, regs, &exc);
     CHECK_OK(res, exc, "write 123 registers");
-    for (int i = 0; i < 123; i++) CHECK(hrs[2 + i] == 0x1000 + i, "holding register %d", 2 + i);
+    for (int i = 0; i < 123; i++) CHECK(hrs[2 + i].load() == 0x1000 + i, "holding register %d", 2 + i);
 
     // Multi-register Word behind handlers, raw Frame API
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::WRITE_MULTIPLE_REGISTERS,
@@ -317,7 +305,7 @@ static void testTypes(ModbusClient& c) {
     const int32_t wide[2] = { -5, 70000 };
     ModbusClient::Result res = c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 2, wide, &exc);
     CHECK_OK(res, exc, "clamped write");
-    CHECK(hrs[50] == 0 && hrs[51] == 65535, "clamped write: %u %u", hrs[50], hrs[51]);
+    CHECK(hrs[50].load() == 0 && hrs[51].load() == 65535, "clamped write: %u %u", hrs[50].load(), hrs[51].load());
     int8_t narrow[2];
     res = c.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 2, narrow, &exc);
     CHECK_OK(res, exc, "clamped read");
@@ -429,7 +417,7 @@ static void testBurst() {
     if (done < started) return; // A task still running may write its results
     CHECK(a.errors == 0, "direct: %d errors, first %s", a.errors, a.firstError);
     CHECK(b.errors == 0, "gateway: %d errors, first %s", b.errors, b.firstError);
-    CHECK(hrs[100] == BURST_ITER && hrs[101] == BURST_ITER, "burst final values: %u %u", hrs[100], hrs[101]);
+    CHECK(hrs[100].load() == BURST_ITER && hrs[101].load() == BURST_ITER, "burst final values: %u %u", hrs[100].load(), hrs[101].load());
     printf("   %d x 2 transactions per client in %lu ms\n", BURST_ITER, (unsigned long)pdTICKS_TO_MS(xTaskGetTickCount() - start));
 }
 

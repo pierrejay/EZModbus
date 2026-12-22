@@ -78,7 +78,6 @@ UARTConfig uartClientConfig = {
 
 // Common Modbus RTU cfg
 #define SERVER_SLAVE_ID  1 // Server slave ID
-#define NUM_WORDS        1 // Number of registers to read/write
 
 // UART communication instances
 UART uartServer(uartServerConfig);
@@ -87,10 +86,6 @@ UART uartClient(uartClientConfig);
 // Modbus interfaces instances
 ModbusRTU rtuServer(uartServer, Modbus::SERVER);
 ModbusRTU rtuClient(uartClient, Modbus::CLIENT);
-
-// Modbus Server application
-Modbus::StaticWordStore<NUM_WORDS> store; // Static storage for Modbus words
-ModbusServer modbusServer(rtuServer, store, SERVER_SLAVE_ID);
 
 // Modbus Client application
 ModbusClient modbusClient(rtuClient);
@@ -104,7 +99,10 @@ ModbusClient modbusClient(rtuClient);
 #define CLIENT_POLL_INTERVAL_MS 2000
 
 // Server variable (value exposed by the server for this example)
-volatile uint16_t counter = 1000;
+std::atomic<uint16_t> counter{1000};
+static constexpr ModbusWord words[] = {{Modbus::HOLDING_REGISTER, TARGET_REGISTER, counter}};
+static_assert(Modbus::isValidWordTable(words));
+ModbusServer modbusServer(rtuServer, words, SERVER_SLAVE_ID);
 
 // Client Task: sends regular requests (Read & Write) to the Modbus Server
 void clientTask(void* arg);
@@ -135,20 +133,6 @@ extern "C" void app_main(void)
         return;
     }
     ESP_LOGI(TAG_APP, "Client UART HAL (UART) initialized.");
-
-    // Declare Words to be exposed by the server
-    ModbusWord regDesc = {
-        .type = Modbus::HOLDING_REGISTER,
-        .startAddr = TARGET_REGISTER,
-        .nbRegs = 1,
-        .value = &counter
-    };
-    ModbusServer::Result addWordResult = modbusServer.addWord(regDesc);
-    if (addWordResult != ModbusServer::SUCCESS) {
-        ESP_LOGE(TAG_APP, "Error adding word to server: %s", ModbusServer::toString(addWordResult));
-        return;
-    }
-    ESP_LOGI(TAG_APP, "Register %u added to server with initial value %lu.", TARGET_REGISTER, (unsigned long)counter);
 
     // Initialize Server & Client
     ModbusServer::Result serverInitResult = modbusServer.begin();
