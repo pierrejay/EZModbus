@@ -1239,6 +1239,68 @@ void bridge_teardown_joins_delivery_and_withdraws_all_slots() {
     TEST_ASSERT_EQUAL(100, uart.queue->poll(1, 100));
 }
 
+void tcp_responder_is_exclusive_but_observers_can_stay() {
+    Gateway g;
+    unsigned seen = 0;
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS,
+        g.server.setRcvCallback([](const Frame&, uint32_t, void* ctx) {
+            ++*static_cast<unsigned*>(ctx);
+        }, &seen));
+    {
+        ModbusHAL::UART otherUart;
+        ModbusInterface::RTU otherMaster(otherUart, MASTER);
+        Bridge first(g.server, otherMaster);
+        TEST_ASSERT_EQUAL(Bridge::SUCCESS, first.begin());
+        TEST_ASSERT_EQUAL(Bridge::ERR_INIT_FAILED, g.bridge.begin());
+        TEST_ASSERT_FALSE(g.master.isReady());
+        g.server.receive(request(1), 1, 101);
+        TEST_ASSERT_EQUAL(1, seen);
+        g.server.removeRcvCallbacks(&seen);
+        TEST_ASSERT_EQUAL(Bridge::ERR_INIT_FAILED, g.bridge.begin());
+    }
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, g.bridge.begin());
+}
+
+void bridge_reserves_before_start_and_releases_on_failure() {
+    struct Endpoint : ModbusInterface::TCP {
+        using TCP::TCP;
+        bool fail = false;
+        Result begin() override {
+            if (_role == SERVER) {
+                receive(request(7), 42, 101);
+                auto broadcast = request(8);
+                broadcast.slaveId = 0;
+                broadcast.fc = WRITE_REGISTER;
+                receive(broadcast, 43, 102);
+            }
+            return fail ? ERR_INIT_FAILED : TCP::begin();
+        }
+    };
+    ModbusHAL::TCP upstream, downstream;
+    Endpoint server(upstream, SERVER), master(downstream, MASTER);
+    Bridge bridge(server, master);
+
+    master.fail = true;
+    TEST_ASSERT_EQUAL(Bridge::ERR_INIT_FAILED, bridge.begin());
+    TEST_ASSERT_TRUE(server.replies.empty());
+    master.fail = false;
+    server.fail = true;
+    TEST_ASSERT_EQUAL(Bridge::ERR_INIT_FAILED, bridge.begin());
+    TEST_ASSERT_EQUAL(1, server.replies.size());
+    TEST_ASSERT_EQUAL(42, server.replies[0].id);
+    TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, server.replies[0].frame.exceptionCode);
+    server.fail = false;
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, bridge.begin());
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, bridge.begin());
+    TEST_ASSERT_EQUAL(2, server.replies.size());
+    TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, server.replies[1].frame.exceptionCode);
+    TEST_ASSERT_FALSE(master.wake.load());
+    server.receive(request(9), 44, 103);
+    master.run();
+    TEST_ASSERT_EQUAL(1, downstream.sent.size());
+    TEST_ASSERT_EQUAL(9, downstream.sent[0].frame.regAddress);
+}
+
 void bridge_teardown_drops_queued_work() {
     ModbusHAL::UART uart;
     ModbusInterface::RTU master(uart, Modbus::MASTER, 50);
@@ -1482,6 +1544,8 @@ int main() {
     RUN_TEST(bridge_reclaims_active_slot_but_old_reply_cannot_reach_new_connection);
     RUN_TEST(bridge_does_not_recycle_a_relay_during_delivery);
     RUN_TEST(bridge_teardown_joins_delivery_and_withdraws_all_slots);
+    RUN_TEST(tcp_responder_is_exclusive_but_observers_can_stay);
+    RUN_TEST(bridge_reserves_before_start_and_releases_on_failure);
     RUN_TEST(bridge_teardown_drops_queued_work);
     RUN_TEST(concurrent_clients_share_one_bus);
     RUN_TEST(revoked_while_connecting);

@@ -199,20 +199,36 @@ namespace ModbusInterface {
          * @return The result of the operation
          */
         Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr) {
+            return addCallback(fn, ctx, false);
+        }
+
+        // TCP accepts every Unit ID. Only one application may produce replies,
+        // while passive receive callbacks can still observe the same requests.
+        Result setResponder(RcvCallbackFn fn, void* ctx) {
+            return addCallback(fn, ctx, checkCatchAllSlaveIds());
+        }
+
+    private:
+        Result addCallback(RcvCallbackFn fn, void* ctx, bool exclusive) {
             if (!fn) return Error(ERR_INVALID_FRAME, "null callback");
-            Lock guard(_callbackMutex, 0);  // Try-lock sans attente
+            Lock guard(_callbackMutex, 0);
             if (!guard.isLocked()) return Error(ERR_ADD_CALLBACK_BUSY);
 
+            if (exclusive && _responder) return Error(ERR_BUSY, "responder already registered");
             for (auto& cb : _rcvCallbacks) {
                 if (!cb.fn) {
                     cb.fn = fn;
                     cb.ctx = ctx;
+                    if (exclusive) _responder = &cb;
                     return Success();
                 }
             }
             return Error(ERR_TOO_MANY_CALLBACKS);
         }
 
+        RcvCallback* _responder = nullptr; // Protected by _callbackMutex
+
+    public:
         /* @brief Remove the callbacks registered with a context (application destruction)
          * @param ctx The context the callbacks were registered with
          * @note Waits for a callback being called to return: must not be called from a callback
@@ -220,7 +236,9 @@ namespace ModbusInterface {
         void removeRcvCallbacks(void* ctx) {
             Lock guard(_callbackMutex);
             for (auto& cb : _rcvCallbacks) {
-                if (cb.fn && cb.ctx == ctx) cb = RcvCallback{};
+                if (!cb.fn || cb.ctx != ctx) continue;
+                if (_responder == &cb) _responder = nullptr;
+                cb = RcvCallback{};
             }
         }
 

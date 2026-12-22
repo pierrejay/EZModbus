@@ -134,7 +134,7 @@ Server::Result Server::begin() {
             callbackCtx->server->handleRequest(frame, exchangeId, *callbackCtx->sourceInterface);
         };
 
-        auto setRcvCbRes = _interfaces[i]->setRcvCallback(rcvCb, &_rcvCbContexts[i]);
+        auto setRcvCbRes = _interfaces[i]->setResponder(rcvCb, &_rcvCbContexts[i]);
         if (setRcvCbRes != ModbusInterface::IInterface::SUCCESS) {
             detachInterfaces();
             _isInitialized = false;

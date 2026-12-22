@@ -29,18 +29,25 @@ public:
     }
 
     Result begin() {
-        if (started) return SUCCESS;
-        if (server.getRole() != SERVER || master.getRole() != MASTER ||
-            master.begin() != Interface::SUCCESS || server.begin() != Interface::SUCCESS)
-            return ERR_INIT_FAILED;
-        started = server.setRcvCallback([](const Frame& request, uint32_t id, void* ctx) {
+        if (ready) return SUCCESS;
+        if (server.getRole() != SERVER || master.getRole() != MASTER) return ERR_INIT_FAILED;
+
+        // Reserve the responder before starting either interface. An interface
+        // may already be shared and receiving requests while begin() runs.
+        const auto result = server.setResponder([](const Frame& request, uint32_t id, void* ctx) {
             static_cast<Bridge*>(ctx)->receive(request, id);
-        }, this) == Interface::SUCCESS;
-        return started ? SUCCESS : ERR_INIT_FAILED;
+        }, this);
+        if (result != Interface::SUCCESS) return ERR_INIT_FAILED;
+        if (master.begin() != Interface::SUCCESS || server.begin() != Interface::SUCCESS) {
+            server.removeRcvCallbacks(this);
+            return ERR_INIT_FAILED;
+        }
+        ready = true;
+        return SUCCESS;
     }
 
     ~Bridge() {
-        if (!started) return;
+        if (!ready) return;
         configASSERT(!master.onInterfaceTask() && !server.onInterfaceTask());
         server.removeRcvCallbacks(this); // Join the producer before detaching its slots.
         master.close(slots, Capacity);
@@ -54,10 +61,14 @@ private:
     Interface& server;
     Interface& master;
     Relay slots[Capacity];
-    bool started = false;
+    std::atomic<bool> ready{false};
 
     void receive(const Frame& request, uint32_t id) {
         if (request.type != REQUEST) return;
+        if (!ready) {
+            reject(server, request, {nullptr, id}, SLAVE_DEVICE_BUSY);
+            return;
+        }
         const auto token = isBroadcastId(request.slaveId) ? RequestToken{} : server.watchExchange(id);
         if (!token.valid()) return;
         if (request.exceptionCode != NULL_EXCEPTION) {
