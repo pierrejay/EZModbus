@@ -21,13 +21,13 @@ Works with all ESP32 series chip (classic, S2, S3, C3...), single or dual-core.
 
 ### Component Manager installation
 
-ESP-IDF 6.x is supported starting with EZModbus 1.1.9.
+The examples in this branch require EZModbus 3.x. To test before the 3.0.0 release, use the [manual installation](#manual-installation-alternative) with a checkout of this branch.
 
 * Add the dependency to your project's `idf_component.yml`:
 
     ```yaml
     dependencies:
-      pierrejay/ezmodbus: "^2.0.0"
+      pierrejay/ezmodbus: "^3.0.0"
     ```
 
 * Build your project - the component will be downloaded automatically:
