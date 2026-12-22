@@ -22,7 +22,10 @@ public:
     // Interfaces outlive the bridge. Either argument may be the initiator.
     Bridge(Interface& a, Interface& b)
         : server(a.getRole() == SERVER ? a : b), master(a.getRole() == MASTER ? a : b) {
-        for (auto& slot : slots) slot.server = &server;
+        for (auto& slot : slots) {
+            slot.server = &server;
+            slot.owner = this; // One turn for the whole Bridge
+        }
     }
 
     Result begin() {

@@ -38,12 +38,15 @@ private:
     Result result = Result::PENDING;
     ResponseCallback callback = nullptr;
     void* context = nullptr;
+    const void* owner = this; // Requester. A Bridge sets itself on all its relays.
     bool busy = false;
     bool delivering = false;
     bool closed = false;
 };
 
-// Multiple producers, one interface task. The mutex protects slot ownership. The
+// Multiple producers, one interface task. Requesters take turns, so a Bridge holding
+// several slots cannot starve a Client. Each keeps its own submission order.
+// The mutex protects slot ownership. The
 // callback may borrow a relay's frame until deliver() releases it. No transport
 // I/O, blocking wait or application callback under that mutex.
 class ExchangeQueue {
@@ -118,6 +121,8 @@ public:
             for (size_t i = 0; i < size; ++i) {
                 Exchange& slot = slots[i];
                 slot.closed = true;
+                // A new requester may reuse this address as soon as close returns.
+                if (lastOwner == slot.owner) lastOwner = nullptr;
                 if (slot.busy) unlink(slot);
                 if (slot.delivering) {
                     slot.completed = &joined;
@@ -154,8 +159,9 @@ public:
         {
             Lock guard(mutex);
             if (meta.type != NULL_MSG || !count) return false;
-            active = queue[0];
-            remove(0);
+            const size_t index = nextTurn();
+            active = queue[index];
+            remove(index);
             const Frame& request = active->frame;
             if (request.type != REQUEST || encode(request, tx) != ModbusCodec::SUCCESS) {
                 done = finish(Result::ERR_INVALID_FRAME);
@@ -165,6 +171,7 @@ public:
                 done = finish(Result::CANCELLED);
             } else {
                 meta = FrameMeta(request);
+                endTurn(active->owner); // Dropped requests do not use up a turn
                 return true;
             }
             tx.clear();
@@ -272,6 +279,7 @@ private:
     Exchange* queue[Capacity]{};
     size_t count = 0;
     Exchange* active = nullptr;
+    const void* lastOwner = nullptr;
     FrameMeta meta; // Nonempty until the bus is free, even if the caller detached.
     const TickType_t timeout;
     TickType_t sentAt = 0;
@@ -285,6 +293,31 @@ private:
         if (++immediate == Capacity) {
             immediate = 0;
             vTaskDelay(1);
+        }
+    }
+
+    // The first request from anyone but the last requester served, else the first.
+    size_t nextTurn() const {
+        for (size_t i = 0; i < count; ++i) {
+            if (queue[i]->owner != lastOwner) return i;
+        }
+        return 0;
+    }
+
+    // The other requests of the requester just served go behind everyone else,
+    // in the same order. A waiting requester lets each other one pass once at most.
+    void endTurn(const void* owner) {
+        lastOwner = owner;
+        size_t end = count;
+        for (size_t i = 0; i < end;) {
+            Exchange* slot = queue[i];
+            if (slot->owner != owner) {
+                ++i;
+                continue;
+            }
+            remove(i);
+            queue[count++] = slot;
+            --end;
         }
     }
 

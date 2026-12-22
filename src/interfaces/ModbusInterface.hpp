@@ -143,7 +143,7 @@ namespace ModbusInterface {
          */
         virtual bool isReady() = 0;
         
-        // Initiators share one FIFO. The caller owns the Exchange until close()
+        // Initiators share one queue and take turns. The caller owns the Exchange until close()
         // returns and must keep this interface alive throughout that interval.
         Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
                                         Modbus::Exchange::ResponseCallback cb = nullptr,

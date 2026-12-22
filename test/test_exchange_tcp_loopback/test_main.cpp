@@ -95,9 +95,10 @@ void silent_peer_reports_response_timeout_with_defaults() {
 
 void late_response_is_not_delivered_to_next_client() {
     TEST_ASSERT_TRUE(first.sendRequest(readRequest(10), Answer::record, &timeoutA) == Result::SUCCESS);
-    TEST_ASSERT_TRUE(second.sendRequest(readRequest(20), Answer::record, &replyB) == Result::SUCCESS);
     uint16_t a, b;
+    // Establish which request is on the wire before another requester can take its turn.
     TEST_ASSERT_TRUE(readFrame(10, a));
+    TEST_ASSERT_TRUE(second.sendRequest(readRequest(20), Answer::record, &replyB) == Result::SUCCESS);
     TEST_ASSERT_TRUE(timeoutA.wait() == Result::ERR_TIMEOUT);
     TEST_ASSERT_TRUE(readFrame(20, b));
     TEST_ASSERT_NOT_EQUAL(a, b);
