@@ -254,6 +254,7 @@ namespace ModbusInterface {
         virtual void waitTxCallbackDone(void* ctx);
         Modbus::Role getRole() const;
         Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr);
+        Result setResponder(RcvCallbackFn fn, void* ctx); // Exclusive on catch-all interfaces
         void removeRcvCallbacks(void* ctx);    // Waits for a callback being called
     };
 }
@@ -349,57 +350,34 @@ namespace Modbus {
 
 ### Modbus Server (Slave)
 
+`Map&` accepts a const array of Words or a mutable `WordStore`. An explicit numeric ID precedes the optional strict flag. See the [Server guide](301-modbus-server-slave.md) for lifecycle and error handling.
+
 ```cpp
 namespace Modbus {
+    enum class ServerResult {
+        SUCCESS, ERR_WORD_INVALID, ERR_WORD_UNSORTED, ERR_WORD_OVERLAP,
+        ERR_WORD_EMPTY, ERR_WORD_OVERFLOW, ERR_WORD_FROZEN, ERR_NO_MEMORY,
+        ERR_BUSY, ERR_INIT_FAILED
+    };
+
     class Server {
     public:
-        enum Result {
-            SUCCESS,
-            NODATA,
-            ERR_WORD_BUSY,
-            ERR_WORD_OVERFLOW,
-            ERR_WORD_INVALID,
-            ERR_WORD_DIRECT_PTR,
-            ERR_WORD_HANDLER,
-            ERR_WORD_OVERLAP,
-            ERR_RCV_UNKNOWN_WORD,
-            ERR_RCV_BUSY,
-            ERR_RCV_INVALID_TYPE,
-            ERR_RCV_WRONG_SLAVE_ID,
-            ERR_RCV_ILLEGAL_FUNCTION,
-            ERR_RCV_ILLEGAL_DATA_ADDRESS,
-            ERR_RCV_ILLEGAL_DATA_VALUE,
-            ERR_RCV_SLAVE_DEVICE_FAILURE,
-            ERR_RSP_TX_FAILED,
-            ERR_NOT_INITIALIZED,
-            ERR_INIT_FAILED
-        };
+        using Result = ServerResult; // Also available as Server::SUCCESS, etc.
+        static constexpr size_t MAX_INTERFACES = EZMODBUS_SERVER_MAX_INTERFACES;
+        static constexpr uint32_t DEFAULT_REQ_MUTEX_TIMEOUT_MS = EZMODBUS_SERVER_REQ_MUTEX_TIMEOUT_MS;
+        template<class Map, class Id = int>
+        Server(ModbusInterface::IInterface& source, Map& map, Id id = 1,
+               bool strict = true, uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
+        template<class Map, class Id = int>
+        Server(std::initializer_list<ModbusInterface::IInterface*> sources,
+               Map& map, Id id = 1, bool strict = true,
+               uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
 
-        Server(ModbusInterface::IInterface& interface,
-               IWordStore& store,
-               uint8_t slaveId = 1,
-               bool rejectUndefined = true,
-               uint32_t reqMutexTimeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
-
-        Server(std::initializer_list<ModbusInterface::IInterface*> interfaces,
-               IWordStore& store,
-               uint8_t slaveId = 1,
-               bool rejectUndefined = true,
-               uint32_t reqMutexTimeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
-
-        ~Server();
-
-        Result begin();
-
-        Result addWord(const Word& word);
-        Result addWords(const std::vector<Word>& words);
-        Result addWords(const Word* words, size_t count);
-        Result clearAllWords();
-        Word getWord(RegisterType type, uint16_t address); // Word holding this address
-
+        [[nodiscard]] Result begin();
         bool isBusy();
         uint8_t getSlaveId() const;
-        void setSlaveId(uint8_t id);
+        bool setSlaveId(uint32_t id);
+        static constexpr const char* toString(Result result);
     };
 }
 ```
@@ -408,71 +386,54 @@ namespace Modbus {
 
 ```cpp
 namespace Modbus {
-    using ReadWordHandler = ExceptionCode (*)(const Word& word,
-                                             uint16_t* outVals,
-                                             void* userCtx);
-    using WriteWordHandler = ExceptionCode (*)(const uint16_t* writeVals,
-                                              const Word& word,
-                                              void* userCtx);
+    struct RequestInfo {
+        uint16_t startAddr, regCount, wordIndex, wordCount;
+        uint8_t fc, slaveId;
+        bool gaps, broadcast;
+        bool isFirst() const;
+        bool isLast() const;
+        bool isSingle() const;
+        bool hasGaps() const;
+        bool isBroadcast() const;
+        FunctionCode functionCode() const;
+    };
+
+    struct Word;
+    using ReadWordHandler = ExceptionCode (*)(const Word&, uint16_t*, const RequestInfo&);
+    using WriteWordHandler = ExceptionCode (*)(const Word&, const uint16_t*, const RequestInfo&);
 
     struct Word {
-        RegisterType type = NULL_RT;
-        uint16_t startAddr = 0;
-        uint16_t nbRegs = 0;
-
-        // Direct pointer access is allowed only for single-register words.
-        volatile uint16_t* value = nullptr;
-
-        // Handler access is required for multi-register words.
-        ReadWordHandler readHandler = nullptr;
-        WriteWordHandler writeHandler = nullptr;
-        void* userCtx = nullptr;
-
-        operator bool() const;
+        RegisterType type : 8;
+        uint8_t nbRegs;
+        uint16_t startAddr;
+        ReadWordHandler read;
+        WriteWordHandler write;
+        void* userCtx;
+        constexpr Word(RegisterType, uint16_t address, std::atomic<uint16_t>&);
+        constexpr Word(RegisterType, uint16_t address, std::atomic<bool>&);
+        constexpr Word(RegisterType, uint16_t address, uint16_t width,
+                       ReadWordHandler, WriteWordHandler = nullptr, void* ctx = nullptr);
+        template<class T> T* ctx() const;
+        constexpr uint32_t end() const; // Exclusive
     };
 
-    class IWordStore {
-    public:
-        virtual ~IWordStore() = default;
-    };
+    template<size_t N> constexpr bool isValidWordTable(const Word (&words)[N]);
 
-    template<size_t N>
-    class StaticWordStore : public IWordStore {
-    public:
-        StaticWordStore();
-    };
-
-    class DynamicWordStore : public IWordStore {
-    public:
-        explicit DynamicWordStore(size_t totalCapacity = 100);
+    struct WordTable {
+        const Word* data;
+        size_t size;
+        constexpr ServerResult validate() const;
     };
 }
 ```
 
-**Usage Patterns:**
+`Modbus::WordStore<N> store;` uses inline storage. `Modbus::WordStore store(n);` allocates once on the heap. Both expose the same methods.
 
-```cpp
-// Direct pointer access (single register only)
-volatile uint16_t temperature = 250;  // 25.0 deg C
-Modbus::Word tempWord = {
-    .type = Modbus::HOLDING_REGISTER,
-    .startAddr = 100,
-    .nbRegs = 1,
-    .value = &temperature
-};
-server.addWord(tempWord);
-
-// Callback-based access (single or multiple registers)
-Modbus::Word configWord = {
-    .type = Modbus::HOLDING_REGISTER,
-    .startAddr = 200,
-    .nbRegs = 3,
-    .readHandler = readConfig,
-    .writeHandler = writeConfig,
-    .userCtx = &myContext
-};
-server.addWord(configWord);
-```
+| Method | Return value |
+| --- | --- |
+| `add(const Word&)` | `ServerResult` for one entry |
+| `freeze()` | `ServerResult` after sorting and validating the map |
+| `table() const &` | `WordTable` borrowing the frozen entries, empty until a successful freeze |
 
 ### Modbus Bridge (Proxy)
 

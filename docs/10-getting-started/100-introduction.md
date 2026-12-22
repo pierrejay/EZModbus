@@ -6,7 +6,7 @@ If you’ve struggled with ArduinoModbus, ESP-Modbus or other libraries, you’l
 
 * **Developer-friendly**: Eliminates common frustrations and tedious boilerplate with a simple & intuitive API.
 * **Asynchronous, event-driven design**: Built on FreeRTOS primitives (tasks, mutexes, queues, notifications) to deliver high responsiveness without continuous polling. Synchronous (blocking) & asynchronous Client API to integrate with all requirements. All public methods are thread-safe & no-lock.
-* **Modular architecture**: Separates I/O, transport, codec, and application layers so you can mix and match RTU, TCP, client, server, and bridge components with minimal coupling. Support bridges between any two interfaces, several servers running on the same device sharing a single interface, as well as custom codecs & transports (e.g. Modbus JSON over HTTP) to extend its capabilities.
+* **Modular architecture**: Separates I/O, transport, codec, and application layers so you can mix and match RTU, TCP, client, server, and bridge components with minimal coupling. Support bridges between any two interfaces, several servers sharing one RTU interface with distinct addresses, as well as custom codecs & transports (e.g. Modbus JSON over HTTP) to extend its capabilities.
 * **Native C++ design**: Built from scratch in C++ rather than wrapping older C libraries like libmodbus, bringing proper type-safety with a legible & maintainable codebase.
 
 ## What can you do with EZModbus?

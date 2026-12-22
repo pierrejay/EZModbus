@@ -17,10 +17,12 @@ The Bridge requires interfaces with complementary roles:
 
 * One interface must be configured as `CLIENT`/`MASTER`
 * The other interface must be configured as `SERVER`/`SLAVE`
-* Both interface are initialized by calling the bridge’s `begin()` method
+* Call `bridge.begin()` to initialize both interfaces
 * The roles determine the direction of request and response forwarding
 
-It relies on the same interface components as you would use for a client or server, so it works entirely in the background without polling or busy-waiting, efficiently utilizing system resources.
+The Bridge reserves the responder before starting either interface. An existing TCP responder or a busy callback registry prevents startup. If initialization fails, the Bridge releases its reservation. Interfaces that already started keep running. Retry `begin()` from the application task once the conflict is resolved.
+
+Until startup completes, the Bridge answers unicast requests with `SLAVE_DEVICE_BUSY` and ignores broadcasts.
 
 ## Implementation example
 
@@ -40,10 +42,10 @@ tcpServer.begin();
 
 // Create and initialize bridge
 Modbus::Bridge bridge(rtuIface, tcpIface);
-bridge.begin();
-
-// That's it! All communication now flows automatically
-// Your loop() can focus on other application tasks
+if (bridge.begin() != Modbus::Bridge::SUCCESS) {
+    // Handle a registration conflict or an interface startup error.
+    return;
+}
 ```
 
 ## Bridge configuration

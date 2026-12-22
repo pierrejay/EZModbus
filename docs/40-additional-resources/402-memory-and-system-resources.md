@@ -6,16 +6,22 @@
 
 EZModbus uses **zero dynamic allocation** in all its component by default. All FreeRTOS objects are created statically (using `xQueueCreateStatic`, `xTaskCreateStatic`, etc.) except for the UART event queue for ESP32 that is created by ESP-IDF (we only use the handle of this queue).
 
-### Strategic memory management in Server
+### Server memory
 
-The `Server` component uses a transparent `WordStore` approach for memory management:
+A Word occupies 16 bytes on ESP32. A fixed `constexpr` table can live in flash. The Server borrows the array without copying it. The application still owns the cells and handler contexts.
 
-* **No hidden allocations**: The server never performs large memory allocations behind the scenes - you explicitly choose your storage strategy
-* **Stack or heap flexibility**: Use `StaticWordStore<N>` for stack allocation or `DynamicWordStore` for heap allocation based on your needs
-* **Transparent capacity**: Memory requirements are explicit at construction - no surprises about RAM usage during runtime
-* **Controlled allocation**: WordStore capacity is user-defined and enforced. Large Word collections (1000s of registers) can be explicitly allocated on heap when needed, with zero reallocation guaranteed
+For a map built during startup, `WordStore<N>` holds N entries inside the object. `WordStore store(n);` allocates n entries once on the heap. Neither grows after construction.
 
-This transparent approach ensures you maintain full control over memory allocation patterns, with no hidden costs or surprise allocations during server operation.
+Each interface builds its own reply on its task stack. Register handlers work directly on frame data. Bit handlers use a temporary buffer of up to 16 elements. Measure the stack high-water mark with your own handlers, particularly if they format floats or log messages. Override the [task stack sizes](401-settings-compile-flags.md) if needed.
+
+In the shared RTU/TCP suite on 2026-12-22, a 125-register read and a separate floating-point formatting handler produced the following minimum free stack sizes. These are high-water marks for the entire server-side task during one run per configuration. Your handlers and traffic can change the result.
+
+| Board | Debug | Stack per task | RTU free | TCP free |
+| --- | --- | ---: | ---: | ---: |
+| XIAO ESP32-S3 | off | 4096 B | 1148 B | 1132 B |
+| XIAO ESP32-S3 | on | 6144 B | 2208 B | 2336 B |
+| ESP32-C6 | off | 4096 B | 1380 B | 1336 B |
+| ESP32-C6 | on | 6144 B | 2372 B | 2776 B |
 
 ## FreeRTOS resources
 
@@ -50,9 +56,10 @@ Default object sizes in bytes from PlatformIO loopback builds on ESP32-S3 and ES
 | Object | ESP32-S3 | ESP32-C6 |
 | --- | ---: | ---: |
 | Client | 408 | 408 |
+| Server excluding map and application data | 144 | 144 |
 | Bridge with five relay slots | 1532 | 1532 |
 | RTU interface | 5480 | 5480 |
-| TCP interface | 6632 | 6628 |
+| TCP interface | 6636 | 6632 |
 | UART HAL | 168 | 168 |
 | TCP HAL | 4844 | 4840 |
 

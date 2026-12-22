@@ -17,7 +17,7 @@ Once initialized, the library handles all the low-level details:
     * **Modbus TCP** over WiFi/Ethernet/netif (ESP32), Ethernet (Pico + CH9120)
 * **Flexible Application Layer**
     * **Client**: blocking reads and writes or asynchronous requests with a response callback
-    * **Server**: direct‐pointer or callback register access, automatic validation and exception handling
+    * **Server**: typed atomic cells or handlers on a fixed register map, automatic validation and exception handling
     * **Bridge**: link any two interfaces (RTU↔︎TCP, RTU↔︎RTU, TCP↔︎TCP) for transparent proxying
 * **Standards Compliance**
     * 3.5-character silent intervals for RTU, broadcast rules, exception code semantics
@@ -26,7 +26,7 @@ Once initialized, the library handles all the low-level details:
     * Zero dynamic allocation by default
     * Dynamic allocations optional: Server can use stack or controlled (no reallocations at runtime) heap storage for Modbus registers.
 * **Examples & Unity test suite**
-    * Native tests for codec
+    * Native tests for the codec, Exchange and Server
     * Hardware loopback tests for interface & application layers
 
 ## Namespaces & components
@@ -42,10 +42,9 @@ namespace Modbus {
     struct FrameMeta;               // Frame metadata (internal)
     struct Word;                    // Register abstraction (Server)
     
-    class IWordStore;               // Abstract register storage
-    class StaticWordStore<N>;       // Stack-based register storage
-    class DynamicWordStore;         // Heap-based register storage
-    
+    struct RequestInfo;             // Request metadata for Word handlers
+    template<size_t N> class WordStore; // Optional map built during startup
+
     enum RegisterType;              // COIL, DISCRETE_INPUT, HOLDING_REGISTER...
     enum FunctionCode;              // READ_COILS, WRITE_REGISTER...
     enum ExceptionCode;             // ILLEGAL_FUNCTION, SLAVE_DEVICE_BUSY...

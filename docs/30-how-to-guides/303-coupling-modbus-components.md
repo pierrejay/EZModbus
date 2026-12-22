@@ -6,47 +6,23 @@ EZModbus’s modular design allows you to connect multiple application component
 
 ### Server: multiple servers on one interface
 
-**✅ Fully supported and recommended (RTU ONLY)**
-
-You can easily create multiple server instances on a single physical RTU interface, each responding to different Slave IDs:
+Use distinct slave IDs on a shared RTU interface. Each Server can have a different map.
 
 ```cpp
-// Create one UART & RTU interface using Serial2
-ModbusHAL::UART uart(Serial2, 9600, SERIAL_8N1,
-                     RS485_RX_PIN, RS485_TX_PIN, RS485_DE_PIN);
-ModbusInterface::RTU rtuIface(uart, Modbus::SLAVE);
+// rtuIface is an RTU slave interface. Initialize the UART first.
+static std::atomic<uint16_t> temperature{220}, humidity{450};
+static constexpr Modbus::Word tempMap[] = {{Modbus::INPUT_REGISTER, 0, temperature}};
+static constexpr Modbus::Word humMap[] = {{Modbus::INPUT_REGISTER, 0, humidity}};
+Modbus::Server temperatureServer(rtuIface, tempMap, 1);
+Modbus::Server humidityServer(rtuIface, humMap, 2);
 
-// Create one store for each server
-Modbus::StaticWordStore<200> tempStore;
-Modbus::StaticWordStore<200> humStore;
-Modbus::StaticWordStore<200> ctrlStore;
-// Create multiple servers with different Slave IDs
-Modbus::Server temperatureServer(rtuIface, tempStore, 1);  // Responds to Slave ID 1
-Modbus::Server humidityServer(rtuIface, humStore, 2);     // Responds to Slave ID 2
-Modbus::Server controlServer(rtuIface, ctrlStore, 3);      // Responds to Slave ID 3
-
-// Add your Words to each store here...
-
-// Initialize everything
-uart.begin();
-temperatureServer.begin();
-humidityServer.begin();
-controlServer.begin();
+bool startServers() {
+    return temperatureServer.begin() == Modbus::Server::SUCCESS &&
+           humidityServer.begin() == Modbus::Server::SUCCESS;
+}
 ```
 
-This approach is ideal for:
-
-* Organizing different device functions into separate logical units
-* Mimicking multiple physical devices from a single ESP32
-* Creating clear separation between different register sets
-
-**❌ Not supported or needed (TCP)**
-
-As stated before, the TCP server will totally ignore the `slaveId` field. It means ALL TCP servers sharing the same interface will be handed the requests received by the interface, and they will all try to respond it, which will create a conflict.
-
-!!! note
-    **Only one TCP server can be connected to a single interface.** If you need to run several Modbus TCP servers on the same device, the correct way is to use different TCP servers and use a different port for each server.
-
+A TCP server interface accepts all Unit IDs. Only one Server or Bridge can register as its responder. Further attempts fail until that responder is destroyed. Passive observers can still use `setRcvCallback()`. Use separate ports for multiple independent TCP servers.
 
 ### Server: single server shared by multiple interfaces
 
@@ -55,9 +31,9 @@ As stated before, the TCP server will totally ignore the `slaveId` field. It mea
 A single server instance can accept multiple interfaces simultaneously, allowing the same register map to be accessible through different protocols:
 
 ```cpp
-// Create ONE server with multiple interfaces (any mix of RTU/TCP)
-Modbus::Server server({&tcpIface, &rtuIface}, store, 1);
-server.begin(); // Initializes all provided interfaces automatically
+// Use one table on both interfaces, after initializing both HALs.
+Modbus::Server server({&tcpIface, &rtuIface}, tempMap, 1);
+bool startSharedServer() { return server.begin() == Modbus::Server::SUCCESS; }
 ```
 
 By design, the server accepts any set of interfaces of any type (RTU/TCP mix) up to `MAX_INTERFACES` limit (2 by default). The server handles interface initialization and ensures thread-safe concurrent access through an internal mutex.
@@ -66,14 +42,11 @@ See [Modbus Server (Slave)](301-modbus-server-slave.md#multi-interface-setup) fo
 
 ### Client: Multiple clients on one interface
 
-**⚠️ Possible but not standard (RTU ONLY)**
-
-Several local Clients can share a single RTU master on the wire.
+Several local Clients can share a single RTU or TCP master.
 
 ```cpp
 // Create one UART & RTU interface
-ModbusHAL::UART uart(Serial2, 9600, SERIAL_8N1,
-                     RS485_RX_PIN, RS485_TX_PIN, RS485_DE_PIN);
+ModbusHAL::UART uart(uartConfig);
 ModbusInterface::RTU rtuIface(uart, Modbus::MASTER);
 
 // Create multiple clients
@@ -100,11 +73,8 @@ A Client and a Bridge can share an initiating RTU or TCP interface. Both submit 
 If you need to communicate with separate Modbus networks from the same MCU, simply create multiple interface instances for each physical connection:
 
 ```cpp
-// Create multiple UART instances for two separate ports
-ModbusHAL::UART uart1(Serial1, 9600, SERIAL_8N1,
-                      RS485_1_RX_PIN, RS485_1_TX_PIN, RS485_1_DE_PIN);
-ModbusHAL::UART uart2(Serial2, 115200, SERIAL_8E2,
-                      RS485_2_RX_PIN, RS485_2_TX_PIN, RS485_2_DE_PIN);
+// Provide a different UART configuration for each port.
+ModbusHAL::UART uart1(firstConfig), uart2(secondConfig);
 
 // Create RTU interfaces
 ModbusInterface::RTU rtuIface1(uart1, Modbus::CLIENT);
@@ -112,16 +82,15 @@ ModbusInterface::RTU rtuIface2(uart2, Modbus::SERVER);
 
 // Create Modbus Client & Server instances
 Modbus::Client client(rtuIface1);
-Modbus::StaticWordStore<500> store;
-Modbus::Server server(rtuIface2, store, 1);
+static std::atomic<uint16_t> value{0};
+static constexpr Modbus::Word words[] = {{Modbus::HOLDING_REGISTER, 1, value}};
+Modbus::Server server(rtuIface2, words, 1);
 
-// Add Words to the store here...
-
-// Initialize UARTs & Modbus client/server instances separately
-uart1.begin();
-uart2.begin();
-client.begin();
-server.begin();
+bool startBoth() {
+    return uart1.begin() == ESP_OK && uart2.begin() == ESP_OK &&
+           client.begin() == Modbus::Client::SUCCESS &&
+           server.begin() == Modbus::Server::SUCCESS;
+}
 ```
 
 This approach gives you complete flexibility to connect your ESP32 to multiple Modbus networks simultaneously, with each interface operating independently.
