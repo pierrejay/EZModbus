@@ -27,6 +27,12 @@ Due to the multi-threaded nature of the library, EZModbus uses a custom thread-s
 
 To enable debug, add the `EZMODBUS_DEBUG` compile flag. Refer to the section [Settings (compile flags)](../40-additional-resources/401-settings-compile-flags.md) for PlatformIO & IDF guidelines.
 
+## Queue behavior
+
+The logger queues up to 16 messages by default (`EZMODBUS_LOG_Q_SIZE`). When the queue is full, it drops new messages so that Modbus tasks can keep running. A gap in a debug trace does not necessarily mean a frame was lost.
+
+When the FreeRTOS tick is longer than 5 ms (for example, 10 ms at 100 Hz), the logger writes up to four queued messages and then waits one tick. This gives the idle task time to run even during sustained debug output.
+
 ## Default outputs & settings
 
 - **Arduino/PlatformIO:** logs go to `Serial` by default (i.e. USB CDC on most ESP32 boards). You can redirect to another `HardwareSerial` with `EZMODBUS_LOG_OUTPUT`.

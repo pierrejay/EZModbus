@@ -123,6 +123,7 @@ public:
 
     // Simple logging methods
     static void logln(const char* message = "") {
+        if (!canLog()) return;
         char buffer[MAX_MSG_SIZE];
         if (*message == '\0') {
             // Empty line → CRLF for it to be visible
@@ -135,6 +136,7 @@ public:
 
     template<typename... Args>
     static void logf(const char* format, Args&&... args) {
+        if (!canLog()) return;
         char buffer[MAX_MSG_SIZE];
         int len = snprintf(buffer, sizeof(buffer), format, std::forward<Args>(args)...);
         if (len < 0) return; // Encoding error
@@ -198,11 +200,14 @@ private:
         state = STATE_UNINIT;
     }
 
-    // Send a message to the queue
+    // Avoid formatting a message we would immediately drop. Another producer
+    // can still fill the queue, so the send below must remain nonblocking.
+    static bool canLog() {
+        if (state != STATE_READY) begin();
+        return state == STATE_READY && uxQueueSpacesAvailable(logQueue) != 0;
+    }
+
     static void sendToQueue(const char* message) {
-        if (state != STATE_READY) begin(); // Initialize if not already initialized
-        if (state != STATE_READY) return;  // Abort if initialization failed
-        
         LogMessage msg;
         strncpy(msg.msg, message, MAX_MSG_SIZE - 1);
         msg.msg[MAX_MSG_SIZE - 1] = '\0';
@@ -212,15 +217,24 @@ private:
         if (xQueueSend(logQueue, &msg, 0) != pdTRUE) pending--; // Send without waiting if queue is full
     }
     
-    // Task that reads the queue and writes the logs
-    static void logTask(void* parameter) {
+    static constexpr TickType_t delayTicks(uint32_t ms) {
+        const TickType_t ticks = pdMS_TO_TICKS(ms);
+        return ticks ? ticks : 1;
+    }
+
+    static void logTask(void*) {
+        // Keep the 5 ms spacing where possible. At 100 Hz it rounds to zero,
+        // so drain a small batch and block for a tick to let idle run.
+        constexpr unsigned maxBatch = pdMS_TO_TICKS(5) ? 1 : 4;
         LogMessage msg;
         while (true) {
-            if (xQueueReceive(logQueue, &msg, CHECK_INTERVAL_MS) == pdTRUE) {
+            if (xQueueReceive(logQueue, &msg, delayTicks(CHECK_INTERVAL_MS)) != pdTRUE) continue;
+            unsigned count = 0;
+            do {
                 writeOutput(msg.msg, strlen(msg.msg));
                 pending--;
-            }
-            vTaskDelay(pdMS_TO_TICKS(5));
+            } while (++count < maxBatch && xQueueReceive(logQueue, &msg, 0) == pdTRUE);
+            vTaskDelay(delayTicks(5));
         }
     }
 
@@ -238,7 +252,7 @@ private:
                 size_t written = EZMODBUS_LOG_OUTPUT.write((const uint8_t*)ptr, chunk);
                 
                 if (written == 0) {
-                    vTaskDelay(pdMS_TO_TICKS(5)); // Wait for the buffer to be flushed
+                    vTaskDelay(delayTicks(5)); // Wait for the buffer to be flushed
                     continue;
                 }
                 
@@ -246,11 +260,11 @@ private:
                 remaining -= written;
                 
                 if (remaining > 0) {
-                    vTaskDelay(pdMS_TO_TICKS(1)); // Yield before next chunk
+                    vTaskDelay(delayTicks(1)); // Yield before next chunk
                 }
             }
             
-            vTaskDelay(pdMS_TO_TICKS(5)); // Wait for the buffer to be flushed
+            vTaskDelay(delayTicks(5)); // Wait for the buffer to be flushed
         }
         
     #else
