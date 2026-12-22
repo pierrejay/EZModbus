@@ -37,27 +37,25 @@ Those tasks use an event-driven logic (the TCP one waits on the socket & applica
 
 Application classes do not rely on additional tasks to reduce overhead as much as possible:
 
-* The `Bridge` is just an overlay for the underlying transport layers, it only forwards messages between the two.
-* The `Client` is purely asynchronous: it uses internal callbacks & event groups to handle outcome of TX requests asynchronously, without spinning up a task, and relies on a FreeRTOS timer to clean up timed-out requests.
+* Each Bridge owns a fixed array of relays. Each relay holds a single Frame.
+* Each Client owns one Exchange and a binary semaphore. Blocking callers sleep on the semaphore. The existing interface task handles transmission, replies, timeouts and callbacks.
 * The `Server` is also purely asynchronous, it is fed by the requests forwarded by the transport layer and does not use any FreeRTOS task internally either.
 
 The main execution context that handles Modbus transactions is the task running in the transport layers.
 
 ## Flash & RAM footprint
 
-Stats from IDF ELF size analysis, per full Modbus stack (Client/Server app + RTU/TCP interface + driver, all declared globally)
+Default object sizes in bytes from PlatformIO loopback builds on ESP32-S3 and ESP32-C6. Interface objects include their task stacks and the request queue. Each Client and Bridge includes its own Exchange storage.
 
-* ROM size (`.text` + `.rodata`):
-    * ~10KB of Flash for Modbus RTU
-    * ~13KB of Flash for Modbus TCP
-* RAM usage (`.bss`):
-    * ~6KB for Modbus RTU
-    * ~10KB for Modbus TCP
+| Object | ESP32-S3 | ESP32-C6 |
+| --- | ---: | ---: |
+| Client | 408 | 408 |
+| Bridge with five relay slots | 1532 | 1532 |
+| RTU interface | 5480 | 5480 |
+| TCP interface | 6632 | 6628 |
+| UART HAL | 168 | 168 |
+| TCP HAL | 4844 | 4840 |
 
-This includes all tasks' stacks as they are allocated statically, but does not include :
+The interface queue holds eight pointers, using 32 bytes for the array. Adding a local requester costs one Client. The typed helpers temporarily use a 268-byte Frame on the calling task’s stack. Measure stack margins with the actual application and logging settings.
 
-* IDF dependencies (ESP drivers, TCP/IP stack, Wi-Fi stack, etc.)
-* `Modbus::Frame` buffers allocated in user code (268B RAM each)
-* `Modbus::Word` registered on the server (18B RAM each)
-* Code for user callbacks/handlers in `Client` & `Server` components
-* The overhead of the logging system, when enabled with `EZMODBUS_DEBUG` flag
+Add the storage for application Frames, server words, driver and network allocations and any callback contexts separately. Flash use depends on the enabled transports, logging and template instantiations.

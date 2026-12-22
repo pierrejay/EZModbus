@@ -34,7 +34,7 @@ Think of a `Frame` as a bidirectional envelope for your Modbus communication. Fo
 
 Two aspects will make your life easier when manipulating `Frame` in Modbus client mode:
 
-* The library automatically “enriches” the response frame so it keeps all information from the initial request. That means `regAddress`, `regCount` & `data` will match your original request even if the Modbus spec doesn’t state so (depending on the case, some of these fields aren’t part of the raw Modbus message)
+* The Client restores the requested `regAddress` and `regCount` on every successful exchange, including Modbus exceptions. Read responses carry the returned values. Single writes echo the written value. Multiple-write acknowledgements, exceptions and synthetic broadcast acknowledgements have an empty payload (all zeros in `data`).
 * A response which is an exception will keep the original function code intact in the `fc` field. The `exceptionCode` field will hold the error code (illegal data address, slave device failure…). No need to flip bits to check if a response is an exception! Just check the value of the `exceptionCode` field: if it’s a regular response, it will be `NULL_EXCEPTION (= 0)` .
 
 The `Frame` structure eliminates the need to understand low-level Modbus protocol details like PDUs, ADUs, coil bit packing or byte ordering - EZModbus handles all of that for you behind the scenes, and hands you a ready-to-use object filled with proper data once the response is received.

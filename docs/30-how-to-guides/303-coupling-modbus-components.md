@@ -68,7 +68,7 @@ See [Modbus Server (Slave)](301-modbus-server-slave.md#multi-interface-setup) fo
 
 **⚠️ Possible but not standard (RTU ONLY)**
 
-While the Modbus specification doesn’t formally support multiple masters on the same bus, EZModbus doesn’t enforce this limitation at the software level:
+Several local Clients can share a single RTU master on the wire.
 
 ```cpp
 // Create one UART & RTU interface
@@ -87,19 +87,13 @@ controlClient.begin();
 ```
 
 !!! note
-    **Important Note**: only one client can issue a request at a time. The interface belongs to it until its request ends (response, timeout or TX failure): the others get an `ERR_BUSY` error when calling `sendRequest()`, and never receive its response. This holds for the built-in TCP & RTU interfaces; a custom interface must track the exchange (`_tracksExchange`) to give the same guarantee (see `ModbusInterface.hpp`).
-
-**✅ Supported (TCP)**
-
-The TCP HAL wrapper manages sockets independently, so you can have as many clients as you want on a single interface. However, only one TCP transaction can be active at a time, so you need to make sure to wait for the previous request to complete before sending a new one, or you will get an `ERR_BUSY` error when trying to send it.
+    RTU and TCP both serialize transactions. Requesters take turns, one request each, in order of arrival. Each Client can have one pending request. Different Clients can submit concurrently. A full queue or occupied Client returns `ERR_BUSY`.
 
 ### Bridge: multiple Bridges & combination of Bridge and Client/Server
 
 **✅  Possible: combination of Bridge and Client/Server**
 
-Each end of the bridge acting with a proper interface, you can totally mix bridge and client/server on the same interface, as long as the case you are trying to achieve is supported by the previous statements.
-
-For example, you could have a unique TCP/UART connection to a bus formed of multiple slave devices, and access some of those devices from your code or act as another slave, and  expose the bus to external TCP clients through the bridge. However, the same limitations apply: only one request can be ongoing at a time.
+A Client and a Bridge can share an initiating RTU or TCP interface. Both submit to its queue and take turns. The Bridge counts as one requester, whatever the number of upstream connections. Each response reaches its own requester. Keep one owner for each server-side request so only one application answers it.
 
 ## Using multiple physical interfaces
 

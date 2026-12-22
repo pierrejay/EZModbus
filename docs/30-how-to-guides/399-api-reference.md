@@ -205,6 +205,12 @@ namespace ModbusHAL {
 
 ### Common Interface API
 
+**For custom transports.** Since 2.0.0, server receive callbacks carry an `exchangeId`. Pass it through `notifyCallbacks(frame, exchangeId)` and return it with the reply in `sendFrame()`.
+
+On the master side, the shared request queue replaces `claimExchange()`, `release()` and `abortCurrentTransaction()`. Implement `getRxTxTaskHandle()` and `wakeExchange()` so the interface task can service the queue on submission, transmission, reception and timeout.
+
+Master replies must match the requested slave ID and function code. In 2.0.0, a custom master could set `_catchAllSlaveIds` to accept a different ID. This flag now applies only to server requests. A mismatched reply is ignored while the master waits for a matching response.
+
 ```cpp
 namespace ModbusInterface {
     using RcvCallbackFn = void (*)(const Modbus::Frame& frame, uint32_t exchangeId, void* ctx);
@@ -236,21 +242,14 @@ namespace ModbusInterface {
         virtual ~IInterface() = default;
 
         virtual Result begin() = 0;
-        // Calls txCallback exactly once, before the response is delivered.
-        // exchangeId: a request goes with the ID claimExchange() gave, a response
-        // with the ID its request was received with
+        // Server replies use the exchange ID received with the request.
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
                                  TxResultCallback txCallback = nullptr,
                                  void* ctx = nullptr) = 0;
         virtual bool isReady() = 0;
-        // Client side: the requester (ctx) holds the interface from the claim until
-        // it releases it (others get ERR_BUSY & never receive its response).
-        // 0 if another requester holds it
-        uint32_t claimExchange(void* ctx);
-        // End of the request (abort = true if it gave up waiting)
-        void release(uint32_t exchangeId, bool abort);
-        // Transport cleanup when a request is given up: short, non-blocking
-        virtual void abortCurrentTransaction();
+        // Initiator requests enter the shared queue via Client or Bridge.
+        virtual TaskHandle_t getRxTxTaskHandle();
+        virtual Modbus::RequestToken watchExchange(uint32_t id);
         // Waits until no TX callback with this context is pending or running
         virtual void waitTxCallbackDone(void* ctx);
         Modbus::Role getRole() const;
@@ -267,7 +266,8 @@ namespace ModbusInterface {
     class RTU : public IInterface {
     public:
         explicit RTU(ModbusHAL::UART& uart,
-                     Modbus::Role role = Modbus::MASTER);
+                     Modbus::Role role = Modbus::MASTER,
+                     uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
         ~RTU() override;
 
         Result begin() override;
@@ -284,7 +284,8 @@ namespace ModbusInterface {
 namespace ModbusInterface {
     class TCP : public IInterface {
     public:
-        explicit TCP(ModbusHAL::TCP& hal, Modbus::Role role);
+        explicit TCP(ModbusHAL::TCP& hal, Modbus::Role role,
+                     uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
         ~TCP() override;
 
         Result begin() override;
@@ -301,18 +302,11 @@ namespace ModbusInterface {
 namespace Modbus {
     class Client {
     public:
-        enum Result {
-            SUCCESS,
-            NODATA,
-            ERR_INVALID_FRAME,
-            ERR_BUSY,
-            ERR_TX_FAILED,
-            ERR_TIMEOUT,
-            ERR_INVALID_RESPONSE,
-            ERR_NOT_INITIALIZED,
-            ERR_INIT_FAILED,
-            ERR_TIMER_FAILURE
-        };
+        using Result = Exchange::Result;
+        // Client constants include SUCCESS, PENDING, ERR_BUSY, ERR_INVALID_FRAME,
+        // ERR_TX_FAILED, ERR_INVALID_RESPONSE, ERR_TIMEOUT, ERR_WAIT_TIMEOUT,
+        // ERR_CONNECTION_LOST, ERR_NOT_INITIALIZED and ERR_INIT_FAILED.
+        static constexpr const char* toString(Result result);
 
         using ResponseCallback = void (*)(Result result,
                                           const Modbus::Frame* response,
@@ -325,11 +319,8 @@ namespace Modbus {
         Result begin();
         bool isReady();
 
-        // Sync request. If userTracker is provided, it is updated with
-        // the final request status.
-        Result sendRequest(const Modbus::Frame& request,
-                           Modbus::Frame& response,
-                           Result* userTracker = nullptr);
+        // Blocking request. timeoutMs includes queueing and connection setup.
+        Result sendRequest(const Modbus::Frame& request, Modbus::Frame& response);
 
         // Async request.
         Result sendRequest(const Modbus::Frame& request,
@@ -495,8 +486,7 @@ namespace Modbus {
         };
 
         Bridge(ModbusInterface::IInterface& interface1,
-               ModbusInterface::IInterface& interface2,
-               uint32_t timeoutMs = DEFAULT_TIMEOUT_MS); // 1000 ms by default, below the TCP safety timeout
+               ModbusInterface::IInterface& interface2);
 
         Result begin();
     };

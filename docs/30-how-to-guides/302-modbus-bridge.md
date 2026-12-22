@@ -50,7 +50,7 @@ bridge.begin();
 
 When setting up a Modbus bridge to connect different networks, there are two critical concepts to understand:
 
-* The bridge forwards **one request at a time** to the other side: Modbus is sequential, this is a limitation of the protocol itself, not specific to EZModbus. If several TCP clients use the bridge simultaneously, the requests received meanwhile wait their turn in a queue (`EZMODBUS_BRIDGE_QUEUE_SIZE`, 4 by default), broadcasts included. When the queue is full, they get a `SLAVE_DEVICE_BUSY` exception and can retry later. A broadcast expects no response, so it has no timeout: it ends once sent, and the queue waits meanwhile (e.g. up to 5 s while a TCP client interface reconnects). A client sends one request at a time on its connection: a second one, sent before the first is answered, gets `SLAVE_DEVICE_BUSY`. In RTU mode this should not happen since a multi-master topology is forbidden as per the Modbus specification (and not recommended anyway due to the RS485 half-duplex nature).
+* Each incoming request borrows a relay from the Bridge and joins the same queue as local Clients. Requesters take turns: while a local Client waits, the Bridge sends one request at a time before giving way, so several upstream connections polling a silent device cannot starve it. The relayed requests keep their order. By default five relay slots are available, including active requests and broadcasts. Saturation of the relay pool or the queue produces `SLAVE_DEVICE_BUSY` for unicast. Each TCP connection can have one open request. Unit ID zero follows the initiating Client’s broadcast convention, including for a TCP destination. Only writes are forwarded and no reply is sent upstream.
 * When configuring the bridge, you must think from the perspective of your connection **relative to the host (microcontroller running EZModbus)**, not from the perspective of the device itself:
     * If you’re connecting to a Modbus slave device (like a sensor or actuator), that segment of your bridge must be configured as `MASTER`/`CLIENT`
     * If you’re connecting to a Modbus master device (like a PLC/SCADA system), that segment of your bridge must be configured as `SLAVE`/`SERVER`
@@ -73,17 +73,20 @@ ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);
 
 The Bridge answers on behalf of the device behind it when that device can't, as a Modbus gateway should:
 
-* `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` (0x0B) if the device doesn't answer within the bridge timeout (1 second by default), or answers a read with another quantity of values than requested
+* `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` (0x0B) if the device misses the downstream interface’s response deadline (1 second after transmission by default), returns an inconsistent read quantity or write echo, or the downstream TCP connection drops after transmission
 * `GATEWAY_PATH_UNAVAILABLE` (0x0A) if the request can't be forwarded at all (e.g. Unit ID above 247 towards RTU)
 
-The timeout can be set when creating the bridge (or globally with `EZMODBUS_BRIDGE_TIMEOUT_MS`). It must stay below the TCP transaction safety timeout (`EZMODBUS_TCP_TXN_SAFETY_TIMEOUT`, 5 s by default), otherwise `begin()` fails:
+Set the response deadline on the downstream interface. This replaces the former third Bridge argument.
 
 ```cpp
-Modbus::Bridge bridge(rtuIface, tcpIface, 500); // 500 ms timeout
+ModbusInterface::RTU rtuIface(uart, Modbus::MASTER, 500);
+ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);
+Modbus::Bridge bridge(tcpIface, rtuIface);
+Modbus::Client local(rtuIface, 1000);
 ```
 
-!!! note
-    Keep the bridge timeout above the response time of the slowest device, and below the timeout of the clients connecting to the bridge. Their timeout must also cover the time their request waits in the queue, behind the requests of the other clients. A request still unanswered when the TCP safety timeout expires gets no answer. Over RTU, the protocol has no transaction ID: a response is matched to the pending request by slave ID & function code only. A response arriving after its timeout is dropped if no request is pending, but taken as the answer to a pending request to the same device & function code.
+The TCP server safety timeout includes time in the queue and connection setup. One downstream TCP reconnect can take 5 seconds, the entire default safety interval. An expired upstream transaction can therefore receive no gateway exception. Configure the upstream budget to cover expected queueing, connection setup and the device response.
 
-!!! note
-    Like any application, destroy the bridge before its interfaces (see [Creating & destroying objects at runtime](../20-core-concepts/200-library-overview.md#creating-destroying-objects-at-runtime)).
+A disconnect or expired upstream TCP transaction revokes a queued unicast. The interface checks again after a downstream TCP reconnect. Once committed, a write may execute even if the upstream peer has gone away. RTU has no disconnect signal or transaction ID. Allow enough time for the complete operation before issuing another request.
+
+Destroy the Bridge on an application task before either interface.

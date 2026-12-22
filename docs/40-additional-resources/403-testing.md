@@ -16,6 +16,11 @@ For the two latter steps, we used an ESP32-S3 dev board connected in “loopback
 
 Each test category ensures key functionality works as expected:
 
+**Exchange tests**
+
+* Native tests exercise the production Client, Bridge, shared queue and transport decisions with simulated I/O, including callback re-entry, destruction and reconnect.
+* The RTU and TCP Exchange loopback suites exercise the board tasks. The TCP suite uses a local lwIP peer.
+
 **Codec tests:**
 
 * Encoding/decoding for all function codes + frame data conversion
@@ -43,7 +48,7 @@ Each test category ensures key functionality works as expected:
 **Bridge tests**
 
 * Round-trip operation, gateway exceptions, lifecycle
-* Client request engine concurrency (timeouts, TX results, synchronous fallback)
+* Client and Bridge lifetime and response quantity checks
 * Server corner cases on dummy interfaces (busy server, Word store), Logger first use
 * ~20 test cases
 
@@ -55,10 +60,10 @@ The `platformio.ini` file defines host environments (`native`, `native-san`) and
 per hardware board (`s3` and `c6`). Each board environment runs all hardware suites;
 use `-f` to select an individual suite.
 
-It requires [pioarduino](https://github.com/pioarduino)'s `espressif32` platform to be installed before running the tests  (except `test_codec` which is compiled & run on the host machine), and the ESP32 board to be properly wired & connected via USB to the computer.
+It requires [pioarduino](https://github.com/pioarduino)'s `espressif32` platform to be installed before running the tests  (except for the host suites `test_codec` and `test_exchange`), and the ESP32 board to be properly wired & connected via USB to the computer.
 
 ```bash
-# Run codec tests on the host (plain, then under AddressSanitizer & UBSan)
+# Run codec and Exchange tests on the host (plain, then under AddressSanitizer & UBSan)
 pio test -e native
 pio test -e native-san
 
@@ -75,7 +80,7 @@ pio test -e c6 -f test_rtu_server_loopback
 
 The GitHub CI compiles the ESP-IDF examples and a smoke test app (normal & debug builds)
 against the local library sources, for ESP-IDF v5.4, v5.5 & v6.1 on several chips, and runs
-the codec tests (plain & under sanitizers).
+the codec and Exchange tests (plain and under sanitizers).
 
 The smoke test app wires clients, a server and a bridge together on one board (TCP over
 127.0.0.1, RTU over two cross-wired UARTs) and checks itself. `ci/smoke.sh` builds, flashes
