@@ -11,11 +11,20 @@
 // One host tick is one millisecond. Transport time is injected separately.
 using TickType_t = uint32_t;
 namespace Modbus {
-using Mutex = std::mutex;
-using Lock = std::lock_guard<Mutex>;
+using Mutex = std::timed_mutex;
+struct Lock {
+    std::unique_lock<Mutex> guard;
+    explicit Lock(Mutex& m, TickType_t ticks = UINT32_MAX) : guard(m, std::defer_lock) {
+        if (ticks == UINT32_MAX) guard.lock();
+        // isLocked() reads the outcome from the guard, as on FreeRTOS.
+        else if (!ticks) (void)guard.try_lock();
+        else (void)guard.try_lock_for(std::chrono::milliseconds(ticks));
+    }
+    bool isLocked() const { return guard.owns_lock(); }
+};
 class BinarySemaphore {
     Mutex mutex;
-    std::condition_variable cv;
+    std::condition_variable_any cv;
     bool available = true;
 public:
     bool take(TickType_t ticks = UINT32_MAX) {
@@ -51,10 +60,5 @@ inline uint64_t TIME_US() { return testTicks * 1000ULL; }
 
 namespace ModbusInterface {
 using Modbus::Mutex;
-struct Lock {
-    std::unique_lock<Mutex> guard;
-    explicit Lock(Mutex& m) : guard(m) {}
-    Lock(Mutex& m, int) : guard(m, std::try_to_lock) {}
-    bool isLocked() const { return guard.owns_lock(); }
-};
+using Modbus::Lock;
 }
