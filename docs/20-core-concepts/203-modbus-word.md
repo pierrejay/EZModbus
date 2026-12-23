@@ -1,53 +1,17 @@
 # Modbus::Word
 
-The `Modbus::Word` structure defines how your server exposes and manages **atomic blocks of registers** for Modbus clients to access.
+A **Word** is the smallest block a client can access in a server map. It belongs to one register type and starts at a Modbus address. For example, a 32-bit float occupies two 16-bit registers. A request for either half alone returns `ILLEGAL_DATA_ADDRESS`.
 
-A `Word` can be either :
+![Mapping registers to Words](../99-assets/word_concept.png)
 
-* A single Modbus coil/register mapped directly to your data
-* Or a span of Modbus coils/registers that will be converted to/from C++ variables by your application (e.g. `float` encoded in IEEE 754 format)
+| Data | Declaration | Maximum width |
+| --- | --- | --- |
+| Single register | `{type, address, atomicUint16}` | 1 |
+| Coil or discrete input | `{type, address, atomicBool}` | 1 |
+| Read-only register block | `{type, address, width, read}` | 125 registers |
+| Writable register block | `{type, address, width, read, write}` | 123 registers |
+| Coil or discrete input block | Handlers receive one 0 or 1 per bit | 16 bits |
 
-The following figure shows an example use case for different Words mapped to different sets of Modbus registers:
+The map fixes the layout at startup. Values can change during operation. A request may cover several complete Words. The Server validates the range and permissions before calling any handlers. If a later handler declines a write, earlier changes remain in effect.
 
-![Word concept](../99-assets/word_concept.png)
-*Example of mapping between Modbus registers <> Words*
-
-!!! note
-    The main advantage of handling Words in the server, is to enhance the capability of Modbus's limited 16-bit registers for exposing "complex" data, while guaranteeing data integrity by avoiding partial read/writes of registers inside a Word which could imply undefined behaviour.
-
-The `Word` type encapsulate all metadata & access methods for a Word:
-
-```cpp
-struct Word {
-    Modbus::RegisterType type; // Underlying type: COIL, DISCRETE_INPUT, etc.
-    uint16_t startAddr;        // Modbus start address of this block
-    uint16_t nbRegs;           // Number of contiguous 16-bit registers in this block
-
-    // 1. Direct pointer for single-register Words (nbRegs == 1)
-    volatile uint16_t* value;        // Direct, zero-overhead access
-
-    // 2. Handlers for atomic read/write operations
-    ReadWordHandler   readHandler;   // Called for any READ request on this block
-    WriteWordHandler  writeHandler;  // Called for any WRITE request on this block
-    void* userCtx;                   // Passed to the handlers when called (optional)
-};
-```
-
-!!! note
-    Out of simplicity, all Modbus register types use `uint16_t` as base type.
-
-    * For a coil or discrete input, a non-null read `value` is interpreted as `true`
-    * The server will explicitly set `value`  to `1`if requested to write a `true` state.
-
-To setup a Modbus Server, you will have to define a list of Words managed by the server and register them. The `Word` structure principles make EZModbus's server implementation secure and flexible:
-
-1. **Single vs multi-register**:
-    * **Single register** (`nbRegs == 1`): use either ptr to `value` (direct access) **or** handlers
-    * **Multi-register** (`nbRegs > 1`): **must** use handlers for thread-safety and atomicity
-2. **Data integrity**: Either the entire Word is read/written, or the operation fails cleanly with the server returning an `ILLEGAL_DATA_ADDRESS` exception : avoids partial operations leading to data corruption
-3. **Dynamic Modbus exceptions**: you can handle read/write failures by returning a `Modbus::ExceptionCode` in handlers (`NULL_EXCEPTION` = success, others = error forwarded to the client)
-4. **Overlap protection**: adding a Word that overlaps existing Words will be rejected
-
-By default, the server limits the maximum number of registers in each word is capped to 8 (`MAX_WORD_SIZE` constant).
-
-More information about the different possibilities to expose & handle Words are provided in the [How-To Guides > Modbus Server (Slave)](../30-how-to-guides/301-modbus-server-slave.md#word-value-access-methods) section of this guide.
+See the [Server guide](../30-how-to-guides/301-modbus-server-slave.md) for declarations, request metadata and examples.

@@ -65,7 +65,7 @@ Modbus::Bridge bridge(ezm1, ezm2);
 
 // EZModbus RTU server acting as a remote Modbus RTU server + list of registers
 ModbusInterface::RTU mbt(mbtUart, Modbus::SERVER);
-Modbus::DynamicWordStore wordStore(MBT_INIT_REG_COUNT * 4);
+Modbus::WordStore wordStore(MBT_INIT_REG_COUNT * 4);
 Modbus::Server server(mbt, wordStore);
 uint16_t serverDiscreteInputs[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
 uint16_t serverCoils[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
@@ -76,7 +76,7 @@ uint16_t serverInputRegisters[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
 static constexpr uint32_t SLOW_READ_DELAY_MS = 1500;
 volatile bool slowReadEnabled = false;
 
-Modbus::ReadWordHandler serverReadHandler = [](const Modbus::Word& word, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
+Modbus::ReadWordHandler serverReadHandler = [](const Modbus::Word& word, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
     if (slowReadEnabled && word.type == Modbus::HOLDING_REGISTER && word.startAddr == SLOW_READ_ADDR) {
         vTaskDelay(pdMS_TO_TICKS(SLOW_READ_DELAY_MS));
     }
@@ -98,7 +98,7 @@ Modbus::ReadWordHandler serverReadHandler = [](const Modbus::Word& word, uint16_
     }
     return Modbus::NULL_EXCEPTION;
 };
-Modbus::WriteWordHandler serverWriteHandler = [](const uint16_t* writeVals, const Modbus::Word& word, void* userCtx) -> Modbus::ExceptionCode {
+Modbus::WriteWordHandler serverWriteHandler = [](const Modbus::Word& word, const uint16_t* writeVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
     switch (word.type) {
         case Modbus::HOLDING_REGISTER:
             serverHoldingRegisters[word.startAddr] = writeVals[0];
@@ -153,18 +153,15 @@ void ModbusTestServerTask(void* pvParameters) {
     
     for (int i = MBT_INIT_START_REG; i < MBT_INIT_START_REG + MBT_INIT_REG_COUNT; i++) {
         for (uint8_t rt : regTypes) {
-            Modbus::Word word;
-            word.type = (Modbus::RegisterType)rt;
-            word.startAddr = i;
-            word.nbRegs = 1;
-            word.value = nullptr;
-            word.readHandler = serverReadHandler;
-            if (rt == Modbus::HOLDING_REGISTER || rt == Modbus::COIL) {
-                word.writeHandler = serverWriteHandler;
-            } else {
-                word.writeHandler = nullptr;
+            const auto write = (rt == Modbus::HOLDING_REGISTER || rt == Modbus::COIL)
+                ? serverWriteHandler : nullptr;
+            const auto result = wordStore.add({static_cast<Modbus::RegisterType>(rt),
+                static_cast<uint16_t>(i), 1, serverReadHandler, write});
+            if (result != Modbus::Server::SUCCESS) {
+                Modbus::Logger::logln(Modbus::Server::toString(result));
+                vTaskDelete(nullptr);
+                return;
             }
-            server.addWord(word);
         }
     }
 
@@ -521,7 +518,8 @@ void test_bridge_destroyed_while_active() {
 void test_apps_remove_rcv_callbacks_on_destruction() {
     static ModbusInterface::Dummy slaveSide;
     static DummyMaster masterSide;
-    static Modbus::StaticWordStore<1> store;
+    static std::atomic<uint16_t> value{0};
+    static constexpr Modbus::Word store[] = {{Modbus::HOLDING_REGISTER, 0, value}};
 
     alignas(Modbus::Client) static uint8_t clientStorage[sizeof(Modbus::Client)];
     auto* client = new (clientStorage) Modbus::Client(masterSide);
@@ -563,7 +561,8 @@ struct FailingBeginDummy : public ModbusInterface::Dummy {
 void test_server_begin_retry_registers_once() {
     static ModbusInterface::Dummy firstSide;
     static FailingBeginDummy secondSide;
-    static Modbus::StaticWordStore<1> store;
+    static std::atomic<uint16_t> value{0};
+    static constexpr Modbus::Word store[] = {{Modbus::HOLDING_REGISTER, 0, value}};
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server({&firstSide, &secondSide}, store);
 
@@ -587,7 +586,8 @@ void test_server_begin_retry_registers_once() {
 // was dereferenced (crash).
 void test_server_begin_rejects_null_interface() {
     static ModbusInterface::Dummy side;
-    static Modbus::StaticWordStore<1> store;
+    static std::atomic<uint16_t> value{0};
+    static constexpr Modbus::Word store[] = {{Modbus::HOLDING_REGISTER, 0, value}};
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server({&side, nullptr}, store);
     Modbus::Server::Result res = server->begin();
@@ -603,7 +603,8 @@ void test_server_begin_rejects_null_interface() {
 // twice (a write executed twice).
 void test_server_begin_rejects_duplicate_interface() {
     static ModbusInterface::Dummy side;
-    static Modbus::StaticWordStore<1> store;
+    static std::atomic<uint16_t> value{0};
+    static constexpr Modbus::Word store[] = {{Modbus::HOLDING_REGISTER, 0, value}};
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server({&side, &side}, store);
     Modbus::Server::Result res = server->begin();
@@ -630,7 +631,8 @@ public:
 void test_server_ready_before_interfaces_start() {
     static ModbusInterface::Dummy first;
     static InjectingDummy second;
-    static Modbus::StaticWordStore<1> store;
+    static std::atomic<uint16_t> value{0};
+    static constexpr Modbus::Word store[] = {{Modbus::HOLDING_REGISTER, 0, value}};
     second.target = &first;
     second.request.clear();
     second.request.type = Modbus::REQUEST;
@@ -649,56 +651,30 @@ void test_server_ready_before_interfaces_start() {
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Server::SUCCESS, res, "begin() failed");
     TEST_ASSERT_TRUE_MESSAGE(answered, "request received during begin() not answered");
+    TEST_ASSERT_EQUAL(Modbus::SLAVE_DEVICE_BUSY, response.exceptionCode);
 }
 
-// getWord() works before begin(), while the words added aren't sorted yet
-static bool getWordBeforeBegin(Modbus::IWordStore& store) {
-    static ModbusInterface::Dummy side;
-    alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
-    auto* server = new (storage) Modbus::Server(side, store);
-    Modbus::Word word;
-    word.type = Modbus::HOLDING_REGISTER;
-    word.readHandler = serverReadHandler;
-    word.writeHandler = serverWriteHandler;
-    word.nbRegs = 1;
-    word.startAddr = 100;
-    bool added = server->addWord(word) == Modbus::Server::SUCCESS;
-    word.startAddr = 10;
-    added = (server->addWord(word) == Modbus::Server::SUCCESS) && added;
-    Modbus::Word found = server->getWord(Modbus::HOLDING_REGISTER, 100);
-    server->~Server();
-    return added && found.startAddr == 100 && found.nbRegs == 1;
-}
-
-void test_server_get_word_before_begin() {
-    static Modbus::DynamicWordStore dynStore(4);
-    static Modbus::StaticWordStore<4> staticStore;
-    bool dynFound = getWordBeforeBegin(dynStore);
-    bool staticFound = getWordBeforeBegin(staticStore);
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_TRUE_MESSAGE(dynFound, "DynamicWordStore: word not found before begin()");
-    TEST_ASSERT_TRUE_MESSAGE(staticFound, "StaticWordStore: word not found before begin()");
+void test_server_store_publishes_only_after_freeze() {
+    Modbus::WordStore<2> store;
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::HOLDING_REGISTER, 100, 1, serverReadHandler}));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::HOLDING_REGISTER, 50, 1, serverReadHandler}));
+    TEST_ASSERT_NULL(store.table().data);
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.freeze());
+    TEST_ASSERT_EQUAL(50, store.table().data[0].startAddr);
+    TEST_ASSERT_EQUAL(100, store.table().data[1].startAddr);
+    TEST_ASSERT_EQUAL(Modbus::Server::ERR_WORD_FROZEN, store.add({Modbus::HOLDING_REGISTER, 0, 1, serverReadHandler}));
 }
 
 // Regression: begin() validated overlapping words starting its scan strictly after address 0,
 // and jumping from start address to start address: a word at address 0, or two words with the
 // same start address, were never compared. Returns true if the server accepts both words.
-static bool overlapAccepted(Modbus::IWordStore& store, uint16_t start1, uint16_t nbRegs1,
+static bool overlapAccepted(Modbus::WordStoreBase& store, uint16_t start1, uint16_t nbRegs1,
                             uint16_t start2, uint16_t nbRegs2) {
     static ModbusInterface::Dummy side;
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server(side, store);
-    Modbus::Word word;
-    word.type = Modbus::HOLDING_REGISTER;
-    word.readHandler = serverReadHandler;
-    word.writeHandler = serverWriteHandler;
-    word.startAddr = start1;
-    word.nbRegs = nbRegs1;
-    bool added = server->addWord(word) == Modbus::Server::SUCCESS;
-    word.startAddr = start2;
-    word.nbRegs = nbRegs2;
-    added = (server->addWord(word) == Modbus::Server::SUCCESS) && added;
+    bool added = store.add({Modbus::HOLDING_REGISTER, start1, nbRegs1, serverReadHandler}) == Modbus::Server::SUCCESS;
+    added = (store.add({Modbus::HOLDING_REGISTER, start2, nbRegs2, serverReadHandler}) == Modbus::Server::SUCCESS) && added;
     bool begun = server->begin() == Modbus::Server::SUCCESS;
     server->~Server();
     return added && begun;
@@ -706,7 +682,7 @@ static bool overlapAccepted(Modbus::IWordStore& store, uint16_t start1, uint16_t
 
 void test_server_rejects_overlaps_at_zero_and_same_start() {
     // Dynamic store: words added before begin() aren't checked one by one (bulk mode)
-    static Modbus::DynamicWordStore dynAtZero(4), dynSameStart(4), dynDisjoint(4);
+    static Modbus::WordStore dynAtZero(4), dynSameStart(4), dynDisjoint(4);
 
     TEST_ASSERT_START();
     TEST_ASSERT_FALSE_MESSAGE(overlapAccepted(dynAtZero, 0, 2, 1, 1), "dynamic store: overlap at address 0 accepted");
@@ -739,23 +715,22 @@ static void heldRequestTask(void* arg) {
 
 void test_server_busy_ignores_other_slave_ids() {
     static ModbusInterface::Dummy busySide, side;
-    static Modbus::StaticWordStore<1> store;
+    static Modbus::WordStore<1> store;
     static HeldHandler handler;
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server({&busySide, &side}, store, 1, true, 10);
     Modbus::Word word;
     word.type = Modbus::HOLDING_REGISTER;
     word.nbRegs = 1;
-    word.readHandler = [](const Modbus::Word&, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
-        auto* held = static_cast<HeldHandler*>(userCtx);
+    word.read = [](const Modbus::Word& w, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
+        auto* held = w.ctx<HeldHandler>();
         held->entered = true;
         xSemaphoreTake(held->release, portMAX_DELAY);
         outVals[0] = 0;
         return Modbus::NULL_EXCEPTION;
     };
-    word.writeHandler = serverWriteHandler;
     word.userCtx = &handler;
-    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server->addWord(word));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add(word));
     TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server->begin());
 
     Modbus::Frame request = {
@@ -816,15 +791,15 @@ static bool waitBlocked(TaskHandle_t task) {
 
 void test_server_slave_id_change_spares_waiting_request() {
     static ModbusInterface::Dummy busySide, side;
-    static Modbus::StaticWordStore<1> store;
+    static Modbus::WordStore<1> store;
     static HeldHandler handler;
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server({&busySide, &side}, store, 1, true, 2000);
     Modbus::Word word;
     word.type = Modbus::HOLDING_REGISTER;
     word.nbRegs = 1;
-    word.readHandler = [](const Modbus::Word&, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
-        auto* held = static_cast<HeldHandler*>(userCtx);
+    word.read = [](const Modbus::Word& w, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
+        auto* held = w.ctx<HeldHandler>();
         if (!held->entered) { // Only the first request is held
             held->entered = true;
             xSemaphoreTake(held->release, portMAX_DELAY);
@@ -832,9 +807,8 @@ void test_server_slave_id_change_spares_waiting_request() {
         outVals[0] = 0;
         return Modbus::NULL_EXCEPTION;
     };
-    word.writeHandler = serverWriteHandler;
     word.userCtx = &handler;
-    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server->addWord(word));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add(word));
     TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server->begin());
 
     Modbus::Frame request = {
@@ -887,86 +861,40 @@ static int serverException(ModbusInterface::Dummy& side, Modbus::FunctionCode fc
     return side.getReceivedFrame(response) ? (int)response.exceptionCode : -1;
 }
 
-static void checkStartInsideWordRejected(Modbus::IWordStore& store, const char* storeName) {
+static void checkStartInsideWordRejected(Modbus::WordStoreBase& store, const char* storeName) {
     static ModbusInterface::Dummy side;
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server(side, store, 1, false);
-    Modbus::Word words[2];
-    words[0].type = Modbus::HOLDING_REGISTER; // Registers 10-13
-    words[0].startAddr = 10;
-    words[0].nbRegs = 4;
-    words[1].type = Modbus::COIL;             // Coil 12, in between in the store
-    words[1].startAddr = 12;
-    words[1].nbRegs = 1;
-    for (auto& word : words) {
-        word.readHandler = serverReadHandler;
-        word.writeHandler = serverWriteHandler;
-    }
-    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server->addWords(words, 2));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::HOLDING_REGISTER, 10, 4, serverReadHandler, serverWriteHandler}));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::COIL, 12, 1, serverReadHandler, serverWriteHandler}));
     TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server->begin());
 
-    Modbus::Word found = server->getWord(Modbus::HOLDING_REGISTER, 13);
     int readInside = serverException(side, Modbus::READ_HOLDING_REGISTERS, 11);
     int readBehindCoil = serverException(side, Modbus::READ_HOLDING_REGISTERS, 13);
     int writeInside = serverException(side, Modbus::WRITE_REGISTER, 11);
     server->~Server();
 
     TEST_ASSERT_START();
-    TEST_ASSERT_TRUE_MESSAGE(found.type == Modbus::HOLDING_REGISTER && found.startAddr == 10, storeName);
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::ILLEGAL_DATA_ADDRESS, readInside, storeName);
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::ILLEGAL_DATA_ADDRESS, readBehindCoil, storeName);
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::ILLEGAL_DATA_ADDRESS, writeInside, storeName);
 }
 
 void test_server_rejects_start_inside_word() {
-    static Modbus::StaticWordStore<2> staticStore;
-    static Modbus::DynamicWordStore dynamicStore(2);
+    static Modbus::WordStore<2> staticStore;
+    static Modbus::WordStore dynamicStore(2);
     checkStartInsideWordRejected(staticStore, "static store");
     checkStartInsideWordRejected(dynamicStore, "dynamic store");
 }
 
-// Regression: addWords() wasn't all-or-nothing. Before begin(), the static store rejected an
-// overlapping Word while inserting it, after the previous ones of the batch (reported as a capacity
-// overflow); after begin(), the vector overload's in-batch check wrapped the end address of a Word
-// ending at 65535, letting the store reject it in the same way.
-static Modbus::Word handledWord(uint16_t startAddr, uint16_t nbRegs) {
-    Modbus::Word word;
-    word.type = Modbus::HOLDING_REGISTER;
-    word.startAddr = startAddr;
-    word.nbRegs = nbRegs;
-    word.readHandler = serverReadHandler;
-    word.writeHandler = serverWriteHandler;
-    return word;
-}
-
-void test_server_add_words_all_or_nothing() {
-    static ModbusInterface::Dummy side;
-    static Modbus::StaticWordStore<4> store;
-    alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
-    auto* server = new (storage) Modbus::Server(side, store);
-
-    // Before begin(): overlap inside the batch, then the valid batch
-    const Modbus::Word overlapping[] = { handledWord(10, 1), handledWord(11, 1), handledWord(10, 1) };
-    auto overlapRes = server->addWords(overlapping, 3);
-    bool leftover = (bool)server->getWord(Modbus::HOLDING_REGISTER, 10);
-    auto retryRes = server->addWords(overlapping, 2);
-    auto singleRes = server->addWord(handledWord(11, 1)); // Overlaps a Word already added
-    auto begun = server->begin();
-
-    // After begin(): vector batch with a Word ending at 65535
-    std::vector<Modbus::Word> lastAddr = { handledWord(65530, 6), handledWord(65532, 1) };
-    auto lastAddrRes = server->addWords(lastAddr);
-    bool lastAddrLeftover = (bool)server->getWord(Modbus::HOLDING_REGISTER, 65530);
-    server->~Server();
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Server::ERR_WORD_OVERLAP, overlapRes, "overlapping batch not reported as such");
-    TEST_ASSERT_FALSE_MESSAGE(leftover, "overlapping batch partly added");
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Server::SUCCESS, retryRes, "valid batch rejected after a failed one");
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Server::ERR_WORD_OVERLAP, singleRes, "overlapping Word not reported as such");
-    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, begun);
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Server::ERR_WORD_OVERLAP, lastAddrRes, "overlap ending at 65535 not reported as such");
-    TEST_ASSERT_FALSE_MESSAGE(lastAddrLeftover, "batch ending at 65535 partly added");
+// A conflict in the final register must invalidate the entire map.
+void test_server_overlap_at_last_address() {
+    Modbus::WordStore<3> store;
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::HOLDING_REGISTER, 10, 1, serverReadHandler}));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::HOLDING_REGISTER, 65530, 6, serverReadHandler}));
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, store.add({Modbus::HOLDING_REGISTER, 65535, 1, serverReadHandler}));
+    TEST_ASSERT_EQUAL(Modbus::Server::ERR_WORD_OVERLAP, store.freeze());
+    TEST_ASSERT_NULL(store.table().data);
 }
 
 // Regression: when Bridge::begin() couldn't register its slave callback, the master one stayed
@@ -1205,12 +1133,12 @@ void setup() {
     RUN_TEST(test_server_begin_rejects_null_interface);
     RUN_TEST(test_server_begin_rejects_duplicate_interface);
     RUN_TEST(test_server_ready_before_interfaces_start);
-    RUN_TEST(test_server_get_word_before_begin);
+    RUN_TEST(test_server_store_publishes_only_after_freeze);
     RUN_TEST(test_server_rejects_overlaps_at_zero_and_same_start);
     RUN_TEST(test_server_busy_ignores_other_slave_ids);
     RUN_TEST(test_server_slave_id_change_spares_waiting_request);
     RUN_TEST(test_server_rejects_start_inside_word);
-    RUN_TEST(test_server_add_words_all_or_nothing);
+    RUN_TEST(test_server_overlap_at_last_address);
     RUN_TEST(test_bridge_begin_registers_once);
     RUN_TEST(test_client_rejects_read_response_with_wrong_count);
     RUN_TEST(test_bridge_rejects_read_response_with_wrong_count);

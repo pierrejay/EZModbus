@@ -2,9 +2,29 @@
 
 Clients and Bridges can now take turns on the same RTU or TCP interface. **The upgrade steps are the same for applications using 1.2.1 or 2.0.0.**
 
-Keep your existing `read()`, `write()`, blocking `sendRequest(req, reply)` and callback calls. The Server API and `Bridge(a, b)` also stay the same.
+Existing `read()`, `write()`, blocking `sendRequest(req, reply)`, Client callback calls and `Bridge(a, b)` still work. If you run a Server, declare its map before startup.
 
-## What to change
+## Server
+
+Replace runtime registration with a table sorted by type and then by address. Keep updating the values as needed.
+
+```cpp
+static std::atomic<uint16_t> mode{1};
+static constexpr Modbus::Word words[] = {
+    {Modbus::HOLDING_REGISTER, 3, mode},
+};
+Modbus::Server server(rtu, words, 7);
+```
+
+- Replace volatile pointers with atomic cells. Use `bool` for bits and `uint16_t` for registers.
+- Replace `addWord()`, `addWords()` and `clearAllWords()` with the table above or a [WordStore built at startup](../30-how-to-guides/301-modbus-server-slave.md#building-the-map-at-startup). Replace `StaticWordStore<N>` with `WordStore<N>` or `DynamicWordStore store(n)` with `WordStore store(n)` (as a class member, `WordStore<0> store{n}`). Keep your own data references for value access.
+- For handlers use `{type, address, width, read, write, context}`. Both now take the Word first, the values second and `const RequestInfo&` last. Get the context from `word.ctx<T>()`.
+
+A TCP server interface accepts one responder, either a Server or a Bridge.
+
+**Multiple writes stop at the first handler error.** Earlier writes remain applied. See the [complete Server example](../30-how-to-guides/301-modbus-server-slave.md).
+
+## Client and Bridge
 
 | Previous code | What to do |
 | --- | --- |

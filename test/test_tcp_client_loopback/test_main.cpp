@@ -75,12 +75,12 @@ static std::atomic<uint32_t> safetyServerCbCount{0};
 ModbusInterface::TCP ezm(halForClient, Modbus::CLIENT);
 Modbus::Client client(ezm);
 
-// EZModbus TCP server for testing with DynamicWordStore (heap allocation)
+// EZModbus TCP server for testing with WordStore (heap allocation)
 ModbusInterface::TCP mbt(halForServer, Modbus::SERVER);
 // Coils + discrete inputs over the full range, holding + input registers over the small
 // analog range (see MBT_ANALOG_COUNT). Sized exactly so the store stays off the internal
 // heap budget the Wi-Fi stack needs on PSRAM-less chips.
-Modbus::DynamicWordStore dynamicStore(2 * MBT_INIT_REG_COUNT + 2 * MBT_ANALOG_COUNT);
+Modbus::WordStore dynamicStore(2 * MBT_INIT_REG_COUNT + 2 * MBT_ANALOG_COUNT);
 Modbus::Server server(mbt, dynamicStore);
 
 uint16_t serverDiscreteInputs[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
@@ -92,7 +92,7 @@ uint16_t serverInputRegisters[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
 volatile bool slowMode = false;
 
 // Callbacks
-Modbus::ReadWordHandler serverReadCallback = [](const Modbus::Word& word, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
+Modbus::ReadWordHandler serverReadCallback = [](const Modbus::Word& word, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
     if (slowMode) {
         vTaskDelay(pdMS_TO_TICKS(100)); // 100 ms delay to keep transaction active
     }
@@ -113,7 +113,7 @@ Modbus::ReadWordHandler serverReadCallback = [](const Modbus::Word& word, uint16
             return Modbus::SLAVE_DEVICE_FAILURE;
     }
 };
-Modbus::WriteWordHandler serverWriteCallback = [](const uint16_t* writeVals, const Modbus::Word& word, void* userCtx) -> Modbus::ExceptionCode {
+Modbus::WriteWordHandler serverWriteCallback = [](const Modbus::Word& word, const uint16_t* writeVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
     switch (word.type) {
         case Modbus::HOLDING_REGISTER:
             serverHoldingRegisters[word.startAddr] = writeVals[0];
@@ -172,18 +172,15 @@ void ModbusTestServerTask(void* pvParameters) {
             // Holding/input registers only span the small analog range (see MBT_ANALOG_COUNT).
             bool isAnalog = (rt == Modbus::HOLDING_REGISTER || rt == Modbus::INPUT_REGISTER);
             if (isAnalog && i >= MBT_INIT_START_REG + MBT_ANALOG_COUNT) continue;
-            Modbus::Word word;
-            word.type = (Modbus::RegisterType)rt;
-            word.startAddr = i;
-            word.nbRegs = 1;
-            word.value = nullptr;
-            word.readHandler = serverReadCallback;
-            if (rt == Modbus::HOLDING_REGISTER || rt == Modbus::COIL) {
-                word.writeHandler = serverWriteCallback;
-            } else {
-                word.writeHandler = nullptr;
+            const auto write = (rt == Modbus::HOLDING_REGISTER || rt == Modbus::COIL)
+                ? serverWriteCallback : nullptr;
+            const auto result = dynamicStore.add({static_cast<Modbus::RegisterType>(rt),
+                static_cast<uint16_t>(i), 1, serverReadCallback, write});
+            if (result != Modbus::Server::SUCCESS) {
+                Modbus::Logger::logln(Modbus::Server::toString(result));
+                vTaskDelete(nullptr);
+                return;
             }
-            server.addWord(word);
         }
     }
     uint32_t endTime = millis();
@@ -3673,7 +3670,7 @@ void test_client_reconnect_on_first_request() {
     
     // Reconstruct Modbus server & restart it to register callbacks properly
     new (&server) Modbus::Server(mbt, dynamicStore);
-    server.begin();
+    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, server.begin());
     
     // Let everything settle
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -3765,30 +3762,13 @@ void test_multi_interface_server_reqmutex_maxtimeout() {
     }
 
     // === TEST 1 SPECIFIC: Create server with slaveId=1 and UINT32_MAX timeout ===
-    static Modbus::StaticWordStore<20> test1Store;
-    static Modbus::Server test1Server({&test1ServerTcp, &multiInterfaceServerRtu}, test1Store, 1, true, UINT32_MAX);
-
-    // 2. ADD WORDS TO TEST1 SERVER
-    Modbus::Word testHoldingReg = {
-        .type = Modbus::HOLDING_REGISTER,
-        .startAddr = 1000,
-        .nbRegs = 1,
-        .readHandler = [](const Modbus::Word& word, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
+    static constexpr Modbus::Word test1Words[] = {
+        {Modbus::HOLDING_REGISTER, 1000, 1, [](const Modbus::Word& word, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
             outVals[0] = 0x1234;  // Test value
             return Modbus::NULL_EXCEPTION;
-        },
-        .writeHandler = [](const uint16_t* writeVals, const Modbus::Word& word, void* userCtx) -> Modbus::ExceptionCode {
-            // Accept any write for test
-            return Modbus::NULL_EXCEPTION;
-        },
-        .userCtx = nullptr
+        }}
     };
-
-    auto addWordRes = test1Server.addWord(testHoldingReg);
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, addWordRes);
-
-    // 3. INITIALIZE SERVER AFTER ADDING WORDS
+    static Modbus::Server test1Server({&test1ServerTcp, &multiInterfaceServerRtu}, test1Words, 1, true, UINT32_MAX);
     auto serverBeginRes = test1Server.begin();
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, serverBeginRes);
@@ -3881,32 +3861,15 @@ void test_multi_interface_server_reqmutex_nolock() {
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, test2TcpClientBeginRes);
 
     // === TEST 2 SPECIFIC: Create server with slaveId=2 and timeout=0 (try-lock) ===
-    static Modbus::StaticWordStore<20> test2Store;
-    static Modbus::Server test2Server({&test2ServerTcp, &multiInterfaceServerRtu}, test2Store, 2, true, 0);
-
-    // 2. ADD WORDS TO TEST2 SERVER (using different register address to avoid conflict)
-    Modbus::Word test2HoldingReg = {
-        .type = Modbus::HOLDING_REGISTER,
-        .startAddr = 2000,  // Different address from test1 (1000)
-        .nbRegs = 1,
-        .readHandler = [](const Modbus::Word& word, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
+    static constexpr Modbus::Word test2Words[] = {
+        {Modbus::HOLDING_REGISTER, 2000, 1, [](const Modbus::Word& word, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
             g_test2HandlerEntered = true;                    // Signal: mutex acquired
             vTaskDelay(pdMS_TO_TICKS(100));                   // Hold the mutex to force contention
             outVals[0] = 0x5678;  // Different test value for test2
             return Modbus::NULL_EXCEPTION;
-        },
-        .writeHandler = [](const uint16_t* writeVals, const Modbus::Word& word, void* userCtx) -> Modbus::ExceptionCode {
-            // Accept any write for test
-            return Modbus::NULL_EXCEPTION;
-        },
-        .userCtx = nullptr
+        }}
     };
-
-    auto addWordRes = test2Server.addWord(test2HoldingReg);
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, addWordRes);
-
-    // 3. INITIALIZE TEST2 SERVER AFTER ADDING WORDS
+    static Modbus::Server test2Server({&test2ServerTcp, &multiInterfaceServerRtu}, test2Words, 2, true, 0);
     auto serverBeginRes = test2Server.begin();
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Server::SUCCESS, serverBeginRes);
@@ -3997,7 +3960,7 @@ void test_multi_interface_server_overflow() {
     Modbus::Logger::logln("TEST_SERVER_MAX_INTERFACES_OVERFLOW");
 
     // Dummy store to satisfy ctor
-    static Modbus::StaticWordStore<5> overflowStore;
+    static Modbus::WordStore<5> overflowStore;
 
     // Reuse global interface instance from previous test and try to register them 4 time
     static Modbus::Server overflowServer({&mbt, &mbt, &mbt, &mbt}, overflowStore);

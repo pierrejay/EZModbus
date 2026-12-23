@@ -64,7 +64,7 @@ That's it! Your ESP32 now reads a register every second.
 
 ## Modbus Server
 
-Here's how to implement a basic Modbus slave/server that exposes a few registers (Words). Here, we use a static Word store & basic pointer access to user variables. More advanced examples using custom callbacks are provided in the [How-To Guides > Modbus Server (Slave)](../30-how-to-guides/301-modbus-server-slave.md#handler-functions) section of this guide.
+Expose a writable coil and two read-only sensors. The table stays fixed while the application updates the values. See [handler functions](../30-how-to-guides/301-modbus-server-slave.md#handler-functions) for validation and multi-register values.
 
 ```cpp
 #include <Arduino.h>
@@ -83,35 +83,25 @@ ModbusHAL::UART::Config uartConfig = {
     .dePin = 5
 };
 
-// Store to hold Modbus register map
-Modbus::StaticWordStore<10> store;
-
-// Create the RTU interface and server
-ModbusHAL::UART      uart(uartConfig);
+ModbusHAL::UART uart(uartConfig);
 ModbusInterface::RTU rtu(uart, Modbus::SERVER);
-Modbus::Server       server(rtu, store, SERVER_SLAVEID);
 
-// Variables that will be exposed as Modbus registers
-volatile uint16_t temperature = 230;  // 23.0°C (stored as fixed-point)
-volatile uint16_t humidity = 450;     // 45.0% (stored as fixed-point)
-volatile uint16_t fanState = 0;       // 0=off, 1=on
+std::atomic<bool> fanState{false};
+std::atomic<uint16_t> temperature{230}, humidity{450};
+static constexpr Modbus::Word words[] = {
+    {Modbus::COIL, 1, fanState},
+    {Modbus::INPUT_REGISTER, 100, temperature},
+    {Modbus::INPUT_REGISTER, 101, humidity},
+};
+static_assert(Modbus::isValidWordTable(words));
+Modbus::Server server(rtu, words, SERVER_SLAVEID);
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("Starting Modbus Server...");
-  
-  // Register our variables as Modbus Words
-  server.addWords({
-    {Modbus::INPUT_REGISTER, 100, 1, &temperature},
-    {Modbus::INPUT_REGISTER, 101, 1, &humidity},
-    {Modbus::COIL,           1,   1, &fanState}
-  });
-  
-  // Initialize UART + Modbus Server
-  uart.begin();
-  server.begin();
-  
-  Serial.println("Modbus server initialized!");
+  if (uart.begin() != ESP_OK || server.begin() != Modbus::Server::SUCCESS) {
+    Serial.println("Server startup failed");
+    while (true) delay(1000);
+  }
 }
 
 void loop() {

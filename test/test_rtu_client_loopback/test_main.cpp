@@ -70,13 +70,13 @@ ModbusInterface::RTU mbt(mbt_uart, Modbus::SERVER);
 // Capacity follows the register count (4 word types per address). Kept in sync so a smaller
 // MBT_INIT_REG_COUNT (e.g. on RAM-constrained chips without PSRAM like the ESP32-C6) also shrinks
 // this heap reservation - a hardcoded 10000 would OOM at static-init and hang before USB comes up.
-Modbus::DynamicWordStore dynamicStore(MBT_INIT_REG_COUNT * 4);  // Heap-allocated store
+Modbus::WordStore dynamicStore(MBT_INIT_REG_COUNT * 4);  // Heap-allocated store
 Modbus::Server server(mbt, dynamicStore);
 uint16_t serverDiscreteInputs[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
 uint16_t serverCoils[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
 uint16_t serverHoldingRegisters[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
 uint16_t serverInputRegisters[MBT_INIT_START_REG + MBT_INIT_REG_COUNT];
-Modbus::ReadWordHandler serverReadCallback = [](const Modbus::Word& word, uint16_t* outVals, void* userCtx) -> Modbus::ExceptionCode {
+Modbus::ReadWordHandler serverReadCallback = [](const Modbus::Word& word, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
     switch (word.type) {
         case Modbus::HOLDING_REGISTER:
             outVals[0] = serverHoldingRegisters[word.startAddr];
@@ -94,7 +94,7 @@ Modbus::ReadWordHandler serverReadCallback = [](const Modbus::Word& word, uint16
             return Modbus::SLAVE_DEVICE_FAILURE;
     }
 };
-Modbus::WriteWordHandler serverWriteCallback = [](const uint16_t* writeVals, const Modbus::Word& word, void* userCtx) -> Modbus::ExceptionCode {
+Modbus::WriteWordHandler serverWriteCallback = [](const Modbus::Word& word, const uint16_t* writeVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
     switch (word.type) {
         case Modbus::HOLDING_REGISTER:
             serverHoldingRegisters[word.startAddr] = writeVals[0];
@@ -137,7 +137,7 @@ void ModbusTestServerTask(void* pvParameters) {
     }
     Modbus::Logger::logln("[ModbusTestServerTask] EZModbus RTU interface initialized");
     
-    // Configure registers for each type (reduced for StaticWordStore testing)
+    // Configure registers for each type
     uint8_t regTypes[] = {
         Modbus::HOLDING_REGISTER,
         Modbus::INPUT_REGISTER,
@@ -159,18 +159,15 @@ void ModbusTestServerTask(void* pvParameters) {
         }
         
         for (uint8_t rt : regTypes) {
-            Modbus::Word word;
-            word.type = (Modbus::RegisterType)rt;
-            word.startAddr = i;
-            word.nbRegs = 1;
-            word.value = nullptr;
-            word.readHandler = serverReadCallback;
-            if (rt == Modbus::HOLDING_REGISTER || rt == Modbus::COIL) {
-                word.writeHandler = serverWriteCallback;
-            } else {
-                word.writeHandler = nullptr;
+            const auto write = (rt == Modbus::HOLDING_REGISTER || rt == Modbus::COIL)
+                ? serverWriteCallback : nullptr;
+            const auto result = dynamicStore.add({static_cast<Modbus::RegisterType>(rt),
+                static_cast<uint16_t>(i), 1, serverReadCallback, write});
+            if (result != Modbus::Server::SUCCESS) {
+                Modbus::Logger::logln(Modbus::Server::toString(result));
+                vTaskDelete(nullptr);
+                return;
             }
-            server.addWord(word);
         }
     }
     uint32_t endTime = millis();

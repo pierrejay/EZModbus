@@ -482,7 +482,7 @@ void TCP::runTcpTask() {
         }
 
         // Activity detected, process sockets
-        bool rxQueueFull = false;
+        bool rxQueueFull = false, notified = false;
         { // Scope for socketsMutex lock
             Lock guard(_socketsMutex);
             if (!_isRunning) break; // Check flag again after acquiring lock
@@ -520,6 +520,8 @@ void TCP::runTcpTask() {
                     // select() will signal it again.
                     if (xQueueSend(_rxQueue, &sock, 0) != pdTRUE) {
                         rxQueueFull = true;
+                    } else {
+                        notified = true;
                     }
                 } else if (peek == 0) {
                     no_data_read = false;  // Connection closed = activity
@@ -586,6 +588,9 @@ void TCP::runTcpTask() {
 
         // Consumer is behind: let it drain the queue instead of spinning on unread data
         if (rxQueueFull) vTaskDelay(1);
+        // The interface has the same priority. Let it read the socket before
+        // select() reports the same bytes again, after releasing the mutex.
+        else if (notified) taskYIELD();
     } // while (_isRunning)
 }
 

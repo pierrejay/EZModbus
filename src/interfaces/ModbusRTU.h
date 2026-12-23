@@ -14,7 +14,11 @@
 #include "freertos/queue.h"
 
 #ifndef EZMODBUS_RTU_TASK_STACK_SIZE // RTU RX/TX task stack size (bytes)
-    #define EZMODBUS_RTU_TASK_STACK_SIZE 4096
+    #ifdef EZMODBUS_DEBUG
+        #define EZMODBUS_RTU_TASK_STACK_SIZE 6144
+    #else
+        #define EZMODBUS_RTU_TASK_STACK_SIZE 4096
+    #endif
 #endif
 
 

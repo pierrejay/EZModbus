@@ -51,10 +51,6 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 
 ### ModbusServer.h
 
-* **`EZMODBUS_SERVER_MAX_WORD_SIZE`**
-    * Max Word size (# Modbus registers per Word)
-    * Default: 8
-
 * **`EZMODBUS_SERVER_MAX_INTERFACES`**
     * Maximum number of interfaces supported by multi-interface servers
     * Default: 2
@@ -82,7 +78,7 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 
 * **`EZMODBUS_RTU_TASK_STACK_SIZE`**
     * Stack size of RTU task (bytes)
-    * Default: 4096
+    * Default: 4096, or 6144 if debug enabled
 
 ### ModbusTCP.h
 
