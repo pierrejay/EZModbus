@@ -195,16 +195,16 @@ void clientTask(void* pvParameters) {
             &excep
         );
 
-        // Error sending request: abort
-        if (readResult != ModbusClient::SUCCESS) {
-            ESP_LOGE(TAG_CLIENT_TASK, "Communication error (READ): %s", ModbusClient::toString(readResult));
+        // Response received with Modbus exception: abort
+        if (readResult == ModbusClient::ERR_EXCEPTION) {
+            ESP_LOGE(TAG_CLIENT_TASK, "Modbus Exception on READ: %s (0x%02X)",
+                     Modbus::toString(excep), excep);
             continue;
         }
 
-        // Response received with Modbus exception: abort
-        if (excep != Modbus::NULL_EXCEPTION) {
-            ESP_LOGE(TAG_CLIENT_TASK, "Modbus Exception on READ: %s (0x%02X)",
-                     Modbus::toString(excep), excep);
+        // Error sending request: abort
+        if (readResult != ModbusClient::SUCCESS) {
+            ESP_LOGE(TAG_CLIENT_TASK, "Communication error (READ): %s", ModbusClient::toString(readResult));
             continue;
         }
 
@@ -216,11 +216,13 @@ void clientTask(void* pvParameters) {
             .type = Modbus::REQUEST,
             .fc = Modbus::WRITE_REGISTER,
             .slaveId = SERVER_SLAVE_ID,
-            .regAddress = TARGET_REGISTER,
-            .regCount = 1
+            .regAddress = TARGET_REGISTER
         };
         valueToWrite = readVal + 1;
-        writeRequest.setRegisters({valueToWrite}); // Set Frame data with value to write
+        if (!writeRequest.setRegisters({valueToWrite})) {
+            ESP_LOGE(TAG_CLIENT_TASK, "Cannot build write request");
+            continue;
+        }
 
         // Create response placeholder & send the request (synchronous method)
         Modbus::Frame writeResponse;

@@ -158,7 +158,7 @@ public:
      */
     ByteBuffer(uint8_t* ptr, size_t capacity) noexcept
         : _data(ptr), _size(0), _cap(capacity), _readOnly(false) {
-        memset(_data, 0, _cap);
+        if (_data && _cap) memset(_data, 0, _cap);
     }
 
     /* @brief Construct a READ-ONLY ByteBuffer.
@@ -241,7 +241,8 @@ public:
     }
     bool push_back(const uint8_t* buf, size_t len) { // Atomic operation: all bytes in buf will be written or none
         if (len > _cap - _size || !_data || _readOnly) return false;
-        memcpy(_data + _size, buf, len);
+        if (len && !buf) return false;
+        if (len) memcpy(_data + _size, buf, len);
         _size += len;
         return true;
     }
@@ -257,7 +258,8 @@ public:
 
     bool write_at(size_t pos, const uint8_t* buf, size_t len) {
         if (pos > _cap || len > _cap - pos || !_data || _readOnly) return false;
-        memcpy(_data + pos, buf, len);
+        if (len && !buf) return false;
+        if (len) memcpy(_data + pos, buf, len);
         if (pos + len > _size) _size = pos + len;
         return true;
     }

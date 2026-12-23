@@ -59,8 +59,14 @@ void setup() {
     Serial.printf("Connected to WiFi, IP address: %s\n", WiFi.localIP().toString().c_str());
     
     // Start UART & TCP server
-    uart.begin();
-    tcpServer.begin();
+    if (uart.begin() != ESP_OK) {
+        Serial.println("Failed to start UART");
+        while (true) delay(1000);
+    }
+    if (!tcpServer.begin()) {
+        Serial.println("Failed to start TCP server");
+        while (true) delay(1000);
+    }
     Serial.println("UART & TCP Server started");
     
     // The bridge takes care of initializing the interfaces

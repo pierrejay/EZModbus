@@ -69,23 +69,11 @@ public:
     static constexpr int MAX_EMPTY_HITS = 3;                   // Max empty rounds before anti-spin pause
     static constexpr uint32_t ANTI_SPIN_DELAY_MS = 10;        // Anti-spin EAGAIN delay (10ms)
 
-    // Structure for messages exchanged between HAL and Modbus layer
-    struct TCPMsg {
-        uint8_t payload[MAX_MODBUS_FRAME_SIZE];
-        size_t len;
-        int socketNum;  // Socket descriptor: source (RX) or destination (TX)
-    };
-
     TCP();
     explicit TCP(uint16_t serverPort);                       // Server
     TCP(const char* serverIP, uint16_t port);                // Client
     ~TCP();
 
-    // // Storage for FreeRTOS objects
-    // StaticTask_t _tcpTaskBuf;
-    // StackType_t _tcpTaskStack[TCP_TASK_STACK_SIZE];
-    StaticQueue_t _rxQueueBuf;
-    uint8_t _rxQueueStorage[RX_QUEUE_SIZE * sizeof(int)];
     // Disable copy and assign
     TCP(const TCP&) = delete;
     TCP& operator=(const TCP&) = delete;
@@ -125,9 +113,11 @@ public:
     bool detachRxQueue(QueueSetHandle_t set);
 
 private:
+    StaticQueue_t _rxQueueBuf;
+    uint8_t _rxQueueStorage[RX_QUEUE_SIZE * sizeof(int)];
+
     // Task for handling socket events and data
     static void tcpTask(void* param);
-    // TaskHandle_t _tcpTaskHandle; -> defined in public to allow access from tests code
     StaticTask_t _tcpTaskBuf;
     StackType_t _tcpTaskStack[TCP_TASK_STACK_SIZE];
     void runTcpTask(); // Internal method called by the FreeRTOS task

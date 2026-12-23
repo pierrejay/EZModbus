@@ -140,7 +140,7 @@ ModbusInterface::RTU rtu(uart, Modbus::CLIENT);
 
 #### Runtime reconfiguration
 
-The UART driver supports live reconfiguration of serial parameters (baud rate, data bits, parity, stop bits) at any time - both before and after `begin()`. Start with a sensible default (e.g. `9600 8N1`) and call the setters when you need to change:
+Set the baud rate and line format before `begin()` or between transactions on a running link. You can change the entire format or individual fields.
 
 ```cpp
 // Change everything at once using a CONFIG_xxx constant
@@ -156,13 +156,18 @@ uart.setDataBits(UART_DATA_7_BITS);
 uart.setConfig(ModbusHAL::UART::makeConfig(UART_DATA_8_BITS, UART_PARITY_ODD, UART_STOP_BITS_1));
 ```
 
-If the driver is already running, changes are applied immediately via `uart_param_config()` without requiring a restart. If called before `begin()`, the values are stored and applied at startup. A setting refused by the running driver (e.g. an unachievable baud rate) returns an error and leaves the previous one in place.
+Before `begin()`, setters update the startup configuration. On a running port they wait for TX to drain and apply individual UART settings. Check the returned `esp_err_t` after every call. A TX timeout leaves the settings unchanged. If a driver operation fails, the HAL attempts to restore the previous line settings. An `ESP_ERR_INVALID_STATE` during reconfiguration requires reinitializing the link before resuming.
+
+ESP-IDF buffers outgoing bytes in a 512-byte TX ring. The UART interrupt can refill the hardware FIFO even when another task runs. Before reporting success, the HAL checks that the ring has drained and the hardware has finished transmitting. This keeps the RTU silence interval and software DE release tied to the end of transmission.
+
+The RTU interface tracks the baud rate automatically. Up to 19200 baud it uses 3.5 character times at 11 bits per character, rounded up to microseconds. Above that it uses 1750 µs. A manual `setSilenceTimeMs()` override survives baud changes. Use `setSilenceTimeBaud()` to restore automatic timing. The RX threshold is expressed in symbols of the configured format and limited by hardware. Long requested gaps may exceed that RX limit. The minimum TX silence is preserved.
 
 !!! warning
-    Reconfiguring the UART while a frame is in transit will corrupt it - `uart_param_config()` resets the hardware FIFOs internally. In practice this is harmless: the corrupted frame will fail its CRC check and be silently discarded, just like any other bus glitch. However, if both sides of the bus need to change config (e.g. switching from 9600 8N1 to 19200 8E1), make sure to reconfigure **all** peers before sending the next request, otherwise the mismatch will cause repeated CRC failures.
+    Pause traffic on all peers before changing line settings or RTU silence. Each setter locks independently. A Client wait timeout can leave a transaction running on the bus.
 
-!!! tip
-    On a slave device, do not apply the new serial settings directly inside the Modbus write handler. If you do, the response to the write command will already be sent with the new config while the client is still listening with the old one, so it will never receive the acknowledgement. Instead, set a flag in the handler and apply the change asynchronously after a short delay (e.g. in your main loop), giving the response time to be fully transmitted first.
+**Changing the baud rate through a Server register**
+
+Store the requested rate in the write handler and let the Server acknowledge at the old rate. The simplest policy is to apply the stored rate on the next coordinated restart. For a live change, arrange a quiet interval with the master after it receives the acknowledgement. Calling `waitTxComplete()` inside the handler cannot confirm that reply. The Server builds it only after the handler returns.
 
 Getters are also available:
 

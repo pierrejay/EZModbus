@@ -64,7 +64,10 @@ void setup() {
     Serial.println("\nEZModbus Thermostat Client Example");
 
     // Initialize UART
-    uart.begin();
+    if (uart.begin() != ESP_OK) {
+        Serial.println("Failed to start UART");
+        while (true) delay(1000);
+    }
     
     if (client.begin() != ModbusClient::SUCCESS) {
         Serial.println("Failed to initialize Modbus Client");
@@ -122,11 +125,11 @@ void readTemperature_Simple() {
                               RegAddr::REG_CURRENT_TEMPERATURE, 1, &tempRaw, &excep);
 
     // Check outcome
-    if (result != ModbusClient::SUCCESS) {
-        Serial.printf("Communication error: %s\n", ModbusClient::toString(result));
-        return;
-    } else if (excep) {
+    if (result == ModbusClient::ERR_EXCEPTION) {
         Serial.printf("Modbus exception: %s\n", Modbus::toString(excep));
+        return;
+    } else if (result != ModbusClient::SUCCESS) {
+        Serial.printf("Communication error: %s\n", ModbusClient::toString(result));
         return;
     } else {
         float tempValue = tempRaw / 10.0f;
@@ -223,10 +226,6 @@ void readAlarms_Async() {
 void writeSetpoints_Callback() {
     Serial.println("Writing temperature and humidity setpoints (callback mode)...");
 
-    // Two variables that we want to update from the callback
-    static volatile uint32_t totalUpdates = 0;
-    static volatile uint32_t lastUpdateTime = 0;
-
     // Build frame to write both setpoints (22.5 °C & 45 % RH)
     Modbus::Frame request = {
         .type       = Modbus::REQUEST,
@@ -237,31 +236,18 @@ void writeSetpoints_Callback() {
         .data       = Modbus::packRegisters({225, 450})
     };
 
-    // The context must outlive the asynchronous request.
-    struct CbCtx { 
-        volatile uint32_t& nb = totalUpdates;
-        volatile uint32_t& time = lastUpdateTime;
-    };
-    static CbCtx ctx;
-
-    // Static, non-capturing lambda -> decays to a function pointer
-    static auto cb = [](ModbusClient::Result res, const Modbus::Frame* resp, void* ctx) {
-        auto* c = static_cast<CbCtx*>(ctx);
-
-        if (res == ModbusClient::SUCCESS && resp && resp->exceptionCode == Modbus::NULL_EXCEPTION) {
-            Serial.println("Callback: write SUCCESS!");
-        } else {
-            Serial.printf("Callback: write FAILED (%s)\n", ModbusClient::toString(res));
-        }
-        
-        if (c) {
-            c->nb++;
-            c->time = millis();
+    // A valid reply can still be a Modbus exception.
+    auto cb = [](ModbusClient::Result res, const Modbus::Frame* reply, void*) {
+        if (res != ModbusClient::SUCCESS) {
+            Serial.printf("Write failed (%s)\n", ModbusClient::toString(res));
+        } else if (reply && reply->exceptionCode != Modbus::NULL_EXCEPTION) {
+            Serial.printf("Write refused (%s)\n", Modbus::toString(reply->exceptionCode));
+        } else if (reply) {
+            Serial.println("Setpoints updated");
         }
     };
 
-    // Launch request (returns immediately)
-    auto result = client.sendRequest(request, cb, &ctx);
+    auto result = client.sendRequest(request, cb);
     if (result != ModbusClient::SUCCESS) {
         Serial.printf("Failed to queue write request: %s\n", ModbusClient::toString(result));
         return;

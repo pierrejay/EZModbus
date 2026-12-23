@@ -207,6 +207,8 @@ namespace ModbusHAL {
 
 **For custom transports.** Since 2.0.0, server receive callbacks carry an `exchangeId`. Pass it through `notifyCallbacks(frame, exchangeId)` and return it with the reply in `sendFrame()`.
 
+In V3, `sendFrame(response, exchangeId)` takes ownership of the encoded bytes. The caller can reuse the Frame immediately. Success means queued. The interface reports subsequent wire failures through diagnostics. An `ERR_INVALID_FRAME` result may mean the interface queued `SLAVE_DEVICE_FAILURE` instead. Do not retry the reply.
+
 On the master side, the shared request queue replaces `claimExchange()`, `release()` and `abortCurrentTransaction()`. Implement `getRxTxTaskHandle()` and `wakeExchange()` so the interface task can service the queue on submission, transmission, reception and timeout.
 
 Master replies must match the requested slave ID and function code. In 2.0.0, a custom master could set `_catchAllSlaveIds` to accept a different ID. This flag now applies only to server requests. A mismatched reply is ignored while the master waits for a matching response.
@@ -237,21 +239,15 @@ namespace ModbusInterface {
             ERR_CONFIG_FAILED
         };
 
-        using TxResultCallback = void (*)(Result result, void* ctx);
-
         virtual ~IInterface() = default;
 
         virtual Result begin() = 0;
         // Server replies use the exchange ID received with the request.
-        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
-                                 TxResultCallback txCallback = nullptr,
-                                 void* ctx = nullptr) = 0;
+        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
         virtual bool isReady() = 0;
         // Initiator requests enter the shared queue via Client or Bridge.
         virtual TaskHandle_t getRxTxTaskHandle();
         virtual Modbus::RequestToken watchExchange(uint32_t id);
-        // Waits until no TX callback with this context is pending or running
-        virtual void waitTxCallbackDone(void* ctx);
         Modbus::Role getRole() const;
         Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr);
         Result setResponder(RcvCallbackFn fn, void* ctx); // Exclusive on catch-all interfaces
@@ -306,7 +302,7 @@ namespace Modbus {
         using Result = Exchange::Result;
         // Client constants include SUCCESS, PENDING, ERR_BUSY, ERR_INVALID_FRAME,
         // ERR_TX_FAILED, ERR_INVALID_RESPONSE, ERR_TIMEOUT, ERR_WAIT_TIMEOUT,
-        // ERR_CONNECTION_LOST, ERR_NOT_INITIALIZED and ERR_INIT_FAILED.
+        // ERR_CONNECTION_LOST, ERR_EXCEPTION, ERR_NOT_INITIALIZED and ERR_INIT_FAILED.
         static constexpr const char* toString(Result result);
 
         using ResponseCallback = void (*)(Result result,
@@ -328,9 +324,10 @@ namespace Modbus {
                            ResponseCallback cb,
                            void* userCtx = nullptr);
 
-        // Convenience helpers.
+        // T = uint16_t for registers, bool or uint16_t for bits.
+        // Helpers alone return ERR_EXCEPTION. rspExcep is cleared on all other results.
         template<typename T>
-        Result read(uint8_t slaveId,
+        [[nodiscard]] Result read(uint8_t slaveId,
                     RegisterType regType,
                     uint16_t startAddr,
                     uint16_t qty,
@@ -338,7 +335,7 @@ namespace Modbus {
                     ExceptionCode* rspExcep = nullptr);
 
         template<typename T>
-        Result write(uint8_t slaveId,
+        [[nodiscard]] Result write(uint8_t slaveId,
                      RegisterType regType,
                      uint16_t startAddr,
                      uint16_t qty,
@@ -514,19 +511,18 @@ namespace Modbus {
         std::vector<bool> getCoils() const;
         size_t getCoils(bool* dst, size_t dstSize) const;
 
-        bool setRegisters(const std::vector<uint16_t>& src);
-        bool setRegisters(const std::initializer_list<uint16_t>& src);
-        bool setRegisters(const uint16_t* src, size_t len);
-        bool setRegisters(const uint16_t* src, size_t len, size_t startRegIndex);
+        [[nodiscard]] bool setRegisters(const std::vector<uint16_t>& src);
+        [[nodiscard]] bool setRegisters(const std::initializer_list<uint16_t>& src);
+        [[nodiscard]] bool setRegisters(const uint16_t* src, size_t len);
+        [[nodiscard]] bool setRegisters(const uint16_t* src, size_t len, size_t startRegIndex);
 
-        bool setCoils(const std::vector<bool>& src);
-        bool setCoils(const std::vector<uint16_t>& src);
-        bool setCoils(const std::initializer_list<bool>& src);
-        bool setCoils(const std::initializer_list<uint16_t>& src);
-        bool setCoils(const bool* src, size_t len);
-        bool setCoils(const uint16_t* src, size_t len);
-        bool setCoils(const std::vector<bool>& src, size_t startCoilIndex);
-        bool setCoils(const bool* src, size_t len, size_t startCoilIndex);
+        [[nodiscard]] bool setCoils(const std::vector<bool>& src);
+        [[nodiscard]] bool setCoils(const std::vector<uint16_t>& src);
+        [[nodiscard]] bool setCoils(const std::initializer_list<bool>& src);
+        [[nodiscard]] bool setCoils(const bool* src, size_t len);
+        [[nodiscard]] bool setCoils(const uint16_t* src, size_t len);
+        [[nodiscard]] bool setCoils(const std::vector<bool>& src, size_t startCoilIndex);
+        [[nodiscard]] bool setCoils(const bool* src, size_t len, size_t startCoilIndex);
 
         size_t setFloat(float value, size_t regIndex,
                         ByteOrder order = ByteOrder::ABCD);

@@ -5,7 +5,7 @@ Three layers, from cheapest to most realistic:
 | What | Where | Runs |
 |---|---|---|
 | `build_examples.sh`: every `examples/esp-idf` app + the `smoke` app (normal & `EZMODBUS_DEBUG`), compile-only | GitHub CI (IDF × target matrix), or locally | Nothing flashed |
-| Host codec, Exchange and Server suites, plain & under ASan/UBSan (`pio test -e native -e native-san`) | GitHub CI, or locally | On the host |
+| C++17 Client and coil list checks (`python3 ci/check_api.py`), then codec, Exchange and Server suites, plain & under ASan/UBSan (`pio test -e native -e native-san`) | GitHub CI, or locally | On the host |
 | `smoke.sh`: the `smoke` app flashed and run on a board, for a chosen IDF version | Locally (bench with Docker) | On the chip |
 
 The PlatformIO Unity suites (`pio test -e s3` / `-e c6`, Arduino core) stay the
@@ -17,7 +17,7 @@ EZModbus to itself, so it catches what changes between IDF versions and chips
 the published registry version). It catches divergence between the
 Arduino/PlatformIO build path and the ESP-IDF build path, target-specific breakage
 (Xtensa vs RISC-V, missing peripherals) and, through the smoke app, template code
-(`read<T>` / `write<T>` for every type, Bridge, multi-interface Server) and the
+(`uint16_t` and `bool` buffers, signed and float Frame conversions, Bridge, multi-interface Server) and the
 debug paths. It runs the same way locally and in CI: the GitHub workflow runs it
 inside the official `espressif/idf` container.
 
@@ -45,8 +45,10 @@ Exits non-zero if any example fails. Per-example logs land in `ci/.logs/`.
 bridge, an RTU link over two cross-wired UARTs and a multi-interface server. It
 covers every function code, the longest frames, exceptions, client & bridge
 timeouts followed by a recovery, a slave ID change, async requests, a concurrent
-burst on both interfaces and `read<T>` / `write<T>` for every type, then prints
-`SMOKE PASS` or `SMOKE FAIL` (about 10 s).
+burst on both interfaces, `uint16_t` and `bool` buffers and signed and float Frame
+conversions. A competing task at RTU priority exercises six 123-register writes
+and 125-register reads at the default 100 Hz tick rate. The app checks the data
+and prints `SMOKE PASS` or `SMOKE FAIL`.
 
 ```bash
 # On a Linux host with Docker and the board plugged in

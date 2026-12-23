@@ -24,11 +24,10 @@ public:
     Result begin() override { return Result::SUCCESS; }
     
     // Method from the abstract class
-    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override { 
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) override {
         Modbus::Debug::LOG_FRAME(frame, "Received frame from bridge");
         rcvFrames.push(frame);
         lastSentExchangeId = exchangeId;
-        if (txCallback) txCallback(Result::SUCCESS, ctx);
         return Result::SUCCESS; 
     }
     

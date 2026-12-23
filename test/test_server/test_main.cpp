@@ -340,7 +340,7 @@ struct FakeInterface : ModbusInterface::IInterface {
     }
     bool isReady() override { return true; }
     bool isExchangeOpen(uint32_t) override { return open; }
-    Result sendFrame(const Frame& frame, uint32_t id, TxResultCallback, void*) override {
+    Result sendFrame(const Frame& frame, uint32_t id) override {
         reply = frame;
         lastId = id;
         ++transmissions;

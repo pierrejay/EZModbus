@@ -73,8 +73,6 @@ public:
     */
     struct TxCtx {
         int destSock = -1;
-        TxResultCallback txCallback = nullptr;
-        void* ctx = nullptr;
         uint32_t exchangeId = 0;
         uint32_t connId = 0;
         void clear() { *this = {}; }
@@ -98,9 +96,8 @@ public:
     virtual ~TCP();
 
     Result begin() override;
-    Result sendFrame(const Modbus::Frame &frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override;
+    Result sendFrame(const Modbus::Frame &frame, uint32_t exchangeId) override;
     bool isReady() override;
-    void waitTxCallbackDone(void* ctx) override;
     bool isExchangeOpen(uint32_t exchangeId) override;
     // From a server RX callback only. The HAL must outlive the returned token.
     Modbus::RequestToken watchExchange(uint32_t exchangeId) override;
@@ -125,8 +122,6 @@ private:
     TxSlot _txSlots[TX_SLOTS]; // Frames waiting to be sent, in order (the first one may be in flight)
     size_t _txHead = 0;        // Oldest frame
     size_t _txCount = 0;       // Frames waiting
-    TxResultCallback _txCbFn = nullptr; // TX callback being called (slot already free) & its context,
-    void* _txCbCtx = nullptr;           // under _txMutex
     Mutex _txMutex; // Protects access to the TX slots
 
     // Transaction management
@@ -170,7 +165,6 @@ private:
     // Transaction management
     uint16_t getNextOutgoingTransactionId();
     bool beginServerTransaction(int socketNum, uint32_t connId, uint16_t transactionId, uint32_t& exchangeId);
-    void endServerTransaction(uint32_t exchangeId);
     void purgeClosedConnections();
     TransactionCtx* findServerTransaction(uint32_t exchangeId);
 

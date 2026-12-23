@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <atomic>
 #include <unity.h>
 #include <EZModbus.h>
 #include "ModbusTestAgent.h"
@@ -418,9 +419,12 @@ void test_malformed_requests_exceptions() {
 void test_unencodable_response_exception() {
     Modbus::Logger::logln("\nTEST_UNENCODABLE_RESPONSE_EXCEPTION");
 
+    using Interface = ModbusInterface::IInterface;
+    static std::atomic<Interface::Result> queued, duplicate;
+    queued = duplicate = Interface::NODATA;
     static bool callbackSet = false;
     if (!callbackSet) {
-        rtu.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void* /*ctx*/) {
+        const auto result = rtu.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void* /*ctx*/) {
             if (request.slaveId != 9) return;
             Modbus::Frame response;
             response.clear();
@@ -429,8 +433,14 @@ void test_unencodable_response_exception() {
             response.slaveId = request.slaveId;
             response.regAddress = request.regAddress;
             response.regCount = 0; // Invalid: can't be encoded
-            rtu.sendFrame(response, exchangeId, nullptr, nullptr);
+            queued = rtu.sendFrame(response, exchangeId);
+            // The same task drains TX after this callback. A second, valid
+            // reply must leave the already queued exception intact.
+            response.regCount = 1;
+            response.data[0] = 0xA55A;
+            duplicate = rtu.sendFrame(response, exchangeId);
         }, nullptr);
+        TEST_ASSERT_EQUAL(Interface::SUCCESS, result);
         callbackSet = true;
     }
 
@@ -451,6 +461,8 @@ void test_unencodable_response_exception() {
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(5, resp.size(), "no exception for an unencodable response");
+    TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
+    TEST_ASSERT_EQUAL(Interface::ERR_BUSY, duplicate.load());
     TEST_ASSERT_EQUAL_HEX8(9, resp[0]);
     TEST_ASSERT_EQUAL_HEX8(0x83, resp[1]);
     TEST_ASSERT_EQUAL_HEX8_MESSAGE(Modbus::SLAVE_DEVICE_FAILURE, resp[2], "unexpected exception code");

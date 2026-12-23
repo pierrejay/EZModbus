@@ -2,9 +2,9 @@
 
 ## Memory management
 
-### Zero dynamic allocation by default
+### Static storage and driver allocations
 
-EZModbus uses **zero dynamic allocation** in all its component by default. All FreeRTOS objects are created statically (using `xQueueCreateStatic`, `xTaskCreateStatic`, etc.) except for the UART event queue for ESP32 that is created by ESP-IDF (we only use the handle of this queue).
+EZModbus uses static storage for its own tasks, queues and semaphores by default. Each installed UART also needs a 512-byte RX ring, a 512-byte TX ring, an event queue and driver bookkeeping. ESP-IDF allocates these separately at `begin()`. The HAL object sizes below exclude these allocations.
 
 ### Server memory
 
@@ -14,14 +14,14 @@ For a map built during startup, `WordStore<N>` holds N entries inside the object
 
 Each interface builds its own reply on its task stack. Register handlers work directly on frame data. Bit handlers use a temporary buffer of up to 16 elements. Measure the stack high-water mark with your own handlers, particularly if they format floats or log messages. Override the [task stack sizes](401-settings-compile-flags.md) if needed.
 
-In the shared RTU/TCP suite on 2026-12-22, a 125-register read and a separate floating-point formatting handler produced the following minimum free stack sizes. These are high-water marks for the entire server-side task during one run per configuration. Your handlers and traffic can change the result.
+In the shared RTU/TCP suite on 2026-12-23, a 125-register read and a separate floating-point formatting handler produced the following minimum free stack sizes. These are high-water marks for the entire server-side task during one run per configuration. Your handlers and traffic can change the result.
 
 | Board | Debug | Stack per task | RTU free | TCP free |
 | --- | --- | ---: | ---: | ---: |
-| XIAO ESP32-S3 | off | 4096 B | 1148 B | 1132 B |
-| XIAO ESP32-S3 | on | 6144 B | 2208 B | 2336 B |
+| XIAO ESP32-S3 | off | 4096 B | 1148 B | 1148 B |
+| XIAO ESP32-S3 | on | 6144 B | 2556 B | 2512 B |
 | ESP32-C6 | off | 4096 B | 1380 B | 1336 B |
-| ESP32-C6 | on | 6144 B | 2372 B | 2776 B |
+| ESP32-C6 | on | 6144 B | 2772 B | 2776 B |
 
 ## FreeRTOS resources
 
@@ -58,11 +58,11 @@ Default object sizes in bytes from PlatformIO loopback builds on ESP32-S3 and ES
 | Client | 408 | 408 |
 | Server excluding map and application data | 144 | 144 |
 | Bridge with five relay slots | 1532 | 1532 |
-| RTU interface | 5480 | 5480 |
-| TCP interface | 6636 | 6632 |
-| UART HAL | 168 | 168 |
+| RTU interface | 5464 | 5464 |
+| TCP interface | 6596 | 6592 |
+| UART HAL | 164 | 164 |
 | TCP HAL | 4844 | 4840 |
 
-The interface queue holds eight pointers, using 32 bytes for the array. Adding a local requester costs one Client. The typed helpers temporarily use a 268-byte Frame on the calling task’s stack. Measure stack margins with the actual application and logging settings.
+The interface queue holds eight pointers, using 32 bytes for the array. Adding a local requester costs one Client. The typed helpers temporarily use a 268-byte Frame on the calling task’s stack. Writes pack directly into that Frame. Measure stack margins with the actual application and logging settings.
 
 Add the storage for application Frames, server words, driver and network allocations and any callback contexts separately. Flash use depends on the enabled transports, logging and template instantiations.

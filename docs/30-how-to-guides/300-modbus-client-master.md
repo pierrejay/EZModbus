@@ -15,30 +15,29 @@ Modbus::ExceptionCode excep;
 
 auto result = client.read(1, Modbus::HOLDING_REGISTER, 100, 5, registers, &excep);
 
-if (result != Modbus::Client::SUCCESS) {
-    // Communication error (timeout, transmission failed, etc.)
-} else if (excep) {
-    // Modbus exception occurred (e.g., illegal address)
+if (result == Modbus::Client::ERR_EXCEPTION) {
+    // The peer returned a Modbus exception. Inspect excep.
+} else if (result != Modbus::Client::SUCCESS) {
+    // Local or transport failure. Inspect result.
 } else {
-    // Success! Use registers[0], registers[1], etc.
+    // Use the returned registers.
 }
 
-// Write 3 coils starting at address 50
+// Omit the detail pointer if you only need the result.
 uint16_t coils[3] = {1, 0, 1};  // or bool coils[3] = {true, false, true};
-Modbus::ExceptionCode excep;
-
-auto result = client.write(1, Modbus::COIL, 50, 3, coils, &excep);
-
-if (result == Modbus::Client::SUCCESS && !excep) {
-    // Write successful!
+result = client.write(1, Modbus::COIL, 50, 3, coils);
+if (result == Modbus::Client::SUCCESS) {
+    // The device acknowledged this unicast write.
 }
 ```
 
+A protocol exception always returns `ERR_EXCEPTION`. All other results clear the optional detail to `NULL_EXCEPTION`. Failed reads leave the destination unchanged. Broadcast writes have no device acknowledgement.
+
 ### Supported buffer types
 
-The standard use is to provide a `uint16_t` buffer for registers & `bool` buffer for coils.
+Use `uint16_t` for holding and input registers. A `bool` register buffer returns `ERR_INVALID_FRAME` before submission. For coils and discrete inputs, use `bool` or `uint16_t`. Reads produce zero or one and any nonzero write sets a coil.
 
-Out of convenience `read()` & `write()` accept all arithmetic types as buffer type. **Rules:** register values clamped to `[0, UINT16_MAX]`, non-zero value = `true` coil state, `NaN` rejected by `write()` (`ERR_INVALID_FRAME`, like a quantity above the Modbus maximum)
+Other element types fail to compile. Use the Frame accessors for signed and floating-point values, with the byte order specified by your device.
 
 ### Under the hood
 
@@ -60,8 +59,8 @@ Modbus::Frame response;
 
 auto result = client.sendRequest(request, response);
 
-if (result == Modbus::Client::SUCCESS) {
-  // Process response here...
+if (result == Modbus::Client::SUCCESS && response.exceptionCode == Modbus::NULL_EXCEPTION) {
+    // Use the reply data here.
 }
 ```
 
@@ -196,14 +195,10 @@ client.sendRequest(request,
 
 ```cpp
 void quickCallback(Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-    if (result == Modbus::Client::SUCCESS && response) {
-        // ✅ Fast operations: variable updates, simple calculations
-        volatile uint32_t* targetVar = static_cast<volatile uint32_t*>(ctx);
-        *targetVar = response->getRegister(0);
-        
-        // ✅ Non-blocking notifications
-        xTaskNotify(processingTask, 1, eSetBits);
-    }
+    if (result != Modbus::Client::SUCCESS || !response) return;
+    if (response->exceptionCode != Modbus::NULL_EXCEPTION) return;
+    // Send the value directly to the processing task.
+    xTaskNotify(processingTask, response->getRegister(0), eSetValueWithOverwrite);
 }
 ```
 
@@ -234,7 +229,7 @@ Use different slave IDs for different devices. For concurrent callers, create on
 
 ## Error handling and diagnostics
 
-Check the [Client result](../20-core-concepts/204-error-handling.md) first. On success, check the Modbus exception code before using any data.
+For raw requests, check the [Client result](../20-core-concepts/204-error-handling.md) first. On success, check the Modbus exception code before using any data.
 
 ## Handling broadcast requests
 

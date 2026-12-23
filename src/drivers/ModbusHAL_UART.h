@@ -56,7 +56,9 @@ public:
     // Internal constants for the UART driver
     static constexpr int MAX_TOUT_THRESH = 102;
     static constexpr int DRIVER_RX_BUFFER_SIZE = 512; 
-    static constexpr int DRIVER_TX_BUFFER_SIZE = 256; // Set to 0 for a blocking TX without driver buffer
+    // Room for a full RTU frame plus the IDF ring's record headers and wrapping.
+    // The ISR can refill even a 16-byte LP FIFO while the task is preempted.
+    static constexpr int DRIVER_TX_BUFFER_SIZE = 512;
     static constexpr int DRIVER_EVENT_QUEUE_SIZE = (int)EZMODBUS_HAL_UART_EVT_Q_SIZE; // Will be used internally
     static constexpr int WRITE_TIMEOUT_MS = 1000;
     static constexpr int READ_TIMEOUT_MS = 10;
@@ -171,9 +173,9 @@ public:
     esp_err_t flush_input();
 
     // UART config methods
-    uint32_t getBaudrate() const { return _baud_rate; }
+    uint32_t getBaudrate() const { Lock guard(_driver_mutex); return _current_hw_config.baud_rate; }
     esp_err_t setBaudrate(uint32_t baud_rate);
-    uint32_t getConfig() const { return _config_flags; }
+    uint32_t getConfig() const { Lock guard(_driver_mutex); return makeConfig(_current_hw_config.data_bits, _current_hw_config.parity, _current_hw_config.stop_bits); }
     esp_err_t setConfig(uint32_t config_flags);
     esp_err_t setParity(uart_parity_t parity);
     esp_err_t setStopBits(uart_stop_bits_t stop_bits);
@@ -191,18 +193,17 @@ public:
     esp_err_t setRS485Mode(bool enable);
 
     // True when the DE pin is toggled by software (LP-UART)
-    bool isSoftDE() const { return _soft_de; }
+    bool isSoftDE() const { Lock guard(_driver_mutex); return _soft_de; }
 
     esp_err_t getBufferedDataLen(size_t* size) const;
     esp_err_t setTimeoutThreshold(uint8_t timeout_threshold);
-    esp_err_t setTimeoutMicroseconds(uint64_t timeout_us);  // Nouvelle méthode
+    // Zero selects automatic RTU timing. A positive duration survives baud changes.
+    esp_err_t setTimeoutMicroseconds(uint64_t timeout_us);
 
     // Max time the RX driver can stay silent (no event) while a frame is still arriving,
     // from HW FIFO depth + idle-timeout window. Used by the RTU as a backstop when no HW
     // idle event fires (e.g. frame ending on a FIFO-full boundary, common on LP-UART).
     uint64_t getRxFrameGapTimeoutUs() const;
-    esp_err_t enablePatternDetection(char pattern_char, uint8_t pattern_length);
-    esp_err_t disablePatternDetection();
 
 private:
 
@@ -212,16 +213,17 @@ private:
 
     uart_port_t _uart_num;
     gpio_num_t _pin_rts_de;
-    uint32_t _baud_rate;
-    uint32_t _config_flags;
     int _pin_rx;
     int _pin_tx;
     QueueHandle_t _internal_event_queue_handle = nullptr;
     bool _is_driver_installed = false;
     bool _config_valid = true; // false if constructed with an unrecognized Serial or out-of-range port
 
+    uint16_t _emptyTxSpace = 0; // IDF versions account for ring overhead differently
     uart_config_t _current_hw_config{};
-    int8_t _rx_timeout_threshold = -1; // -1 = not set by user; >=0 = last value set via setTimeoutThreshold
+    int8_t _rx_timeout_threshold = -1; // Applied symbols, or -1 before first configuration
+    bool _timeoutInSymbols = true;
+    uint32_t _timeoutUs = 0;
     mutable Mutex _driver_mutex;
 
     bool _soft_de = false; // true when the DE pin is toggled by software (LP-UART); see SOFT_DE_* flags
@@ -230,11 +232,14 @@ private:
 // PRIVATE METHODS
 // ===================================================================================
 
+    esp_err_t waitTxLocked(TickType_t budget, int64_t earliestUs = 0) const;
     esp_err_t applyRuntimeConfig(const uart_config_t& cfg);
     static bool isValidConfig(uint32_t flags);
     esp_err_t setRS485ModeUnsafe(bool enable);
     esp_err_t setupSoftDEUnsafe(); // Configure the DE pin as a GPIO output, idle in RX mode
-    void restoreRxTimeout();
+    esp_err_t setConfigLocked(uint32_t flags);
+    esp_err_t configureLineLocked(const uart_config_t& cfg);
+    esp_err_t applyTimeoutLocked(const uart_config_t& cfg, uint32_t us);
     static void decode_config_flags(uint32_t flags, uart_word_length_t& data_bits, uart_parity_t& parity, uart_stop_bits_t& stop_bits);
 
     #if defined(ARDUINO_ARCH_ESP32)

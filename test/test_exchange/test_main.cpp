@@ -3,6 +3,7 @@
 #include <memory>
 #include <optional>
 #include "host.hpp"
+#include "drivers/ModbusUARTTiming.hpp"
 #include "apps/ModbusClient.cpp"
 #include "apps/ModbusBridge.hpp"
 #include "interfaces/ModbusRTU.h"
@@ -1430,6 +1431,20 @@ void bridge_tcp_failed_reconnect_then_broadcast() {
     TEST_ASSERT_TRUE(server.replies.empty());
 }
 
+void uart_timing_tracks_format_and_baud() {
+    using namespace ModbusHAL::timing;
+    TEST_ASSERT_EQUAL(4011, silenceUs(9600));
+    TEST_ASSERT_EQUAL(2006, silenceUs(19200));
+    TEST_ASSERT_EQUAL(1750, silenceUs(19201));
+    TEST_ASSERT_EQUAL(7, rxSymbols(silenceUs(38400), 38400, 10, 1023));
+    TEST_ASSERT_EQUAL(21, rxSymbols(silenceUs(115200), 115200, 10, 1023));
+    TEST_ASSERT_EQUAL(93, rxSymbols(9000, 115200, 11, 1023));
+    TEST_ASSERT_EQUAL(85, rxSymbols(UINT64_MAX, 115200, 12, 1023));
+    TEST_ASSERT_EQUAL(84, rxSymbols(UINT64_MAX, 115200, 12, 1016));
+    TEST_ASSERT_EQUAL(2225, drainMs(255, 1200, 10));
+    TEST_ASSERT_EQUAL(1375, drainMs(255, 2400, 12));
+}
+
 void silent_peer_reports_response_timeout_with_defaults() {
     ModbusHAL::TCP hal;
     ModbusInterface::TCP bus(hal, CLIENT);
@@ -1453,12 +1468,67 @@ void silent_peer_reports_response_timeout_with_defaults() {
     TEST_ASSERT_EQUAL(Client::ERR_TIMEOUT, result);
 }
 
+void helpers_distinguish_exceptions_from_transport_errors() {
+    ModbusHAL::TCP hal;
+    ModbusInterface::TCP bus(hal, CLIENT);
+    Client client(bus);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.begin());
+    uint16_t value = 1234;
+    ExceptionCode detail = SLAVE_DEVICE_BUSY;
+    auto refused = [&](auto call) {
+        Result result = Result::PENDING;
+        std::thread caller([&] { result = call(); });
+        await([&] { return bus.wake.load(); });
+        bus.run();
+        const auto& sent = hal.sent.back();
+        Frame reply = sent.frame;
+        reply.type = RESPONSE;
+        reply.exceptionCode = ILLEGAL_DATA_ADDRESS;
+        bus.reply(reply, sent.tid, sent.connection);
+        caller.join();
+        return result;
+    };
+    for (bool write : {false, true}) {
+        for (bool withDetail : {false, true}) {
+            auto* out = withDetail ? &detail : nullptr;
+            const auto result = refused([&] {
+                return write ? client.write(1, HOLDING_REGISTER, 12, 1, &value, out)
+                             : client.read(1, HOLDING_REGISTER, 12, 1, &value, out);
+            });
+            TEST_ASSERT_EQUAL(Client::ERR_EXCEPTION, result);
+            if (out) TEST_ASSERT_EQUAL(ILLEGAL_DATA_ADDRESS, detail);
+            TEST_ASSERT_EQUAL(1234, value);
+        }
+    }
+    Frame reply;
+    TEST_ASSERT_EQUAL(Client::SUCCESS, refused([&] { return client.sendRequest(request(), reply); }));
+    TEST_ASSERT_EQUAL(ILLEGAL_DATA_ADDRESS, reply.exceptionCode);
+    TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.read(1, HOLDING_REGISTER, 0, 0, &value, &detail));
+    TEST_ASSERT_EQUAL(NULL_EXCEPTION, detail);
+    detail = ILLEGAL_DATA_VALUE;
+    TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.write(1, INPUT_REGISTER, 0, 1, &value, &detail));
+    TEST_ASSERT_EQUAL(NULL_EXCEPTION, detail);
+    detail = ILLEGAL_DATA_VALUE;
+    Client impatient(bus, 1);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, impatient.begin());
+    TEST_ASSERT_EQUAL(Client::ERR_WAIT_TIMEOUT, impatient.read(1, HOLDING_REGISTER, 12, 1, &value, &detail));
+    TEST_ASSERT_EQUAL(NULL_EXCEPTION, detail);
+    TEST_ASSERT_EQUAL(1234, value);
+}
+
 void typed_client_uses_the_same_fifo() {
     ModbusHAL::TCP hal;
     ModbusInterface::TCP bus(hal, CLIENT);
     Client local(bus);
     TEST_ASSERT_EQUAL(Client::SUCCESS, local.begin());
-    uint8_t value = 0;
+    bool bit = true;
+    ExceptionCode detail = ILLEGAL_DATA_ADDRESS;
+    TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, local.read(1, HOLDING_REGISTER, 0, 1, &bit, &detail));
+    TEST_ASSERT_EQUAL(NULL_EXCEPTION, detail);
+    TEST_ASSERT_TRUE(bit);
+    TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, local.write(1, HOLDING_REGISTER, 0, 1, &bit));
+    TEST_ASSERT_FALSE(bus.wake.load());
+    uint16_t value = 0;
     Result result = Result::PENDING;
     std::thread reader([&] { result = local.read(1, HOLDING_REGISTER, 12, 1, &value); });
     await([&] { return bus.wake.load(); });
@@ -1466,8 +1536,8 @@ void typed_client_uses_the_same_fifo() {
     bus.reply(response(500), 1, 41);
     reader.join();
     TEST_ASSERT_EQUAL(Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(255, value);
-    int input = -1;
+    TEST_ASSERT_EQUAL(500, value);
+    uint16_t input = 0xffff;
     std::thread writer([&] { result = local.write(1, COIL, 13, 1, &input); });
     await([&] { return bus.wake.load(); });
     bus.run();
@@ -1551,7 +1621,9 @@ int main() {
     RUN_TEST(revoked_while_connecting);
     RUN_TEST(bridge_tcp_rechecks_revocation_after_connect);
     RUN_TEST(bridge_tcp_failed_reconnect_then_broadcast);
+    RUN_TEST(uart_timing_tracks_format_and_baud);
     RUN_TEST(silent_peer_reports_response_timeout_with_defaults);
+    RUN_TEST(helpers_distinguish_exceptions_from_transport_errors);
     RUN_TEST(typed_client_uses_the_same_fifo);
     RUN_TEST(waiter_and_publisher_race);
     return UNITY_END();

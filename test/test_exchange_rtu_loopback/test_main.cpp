@@ -46,7 +46,7 @@ void emulateSlave(const Modbus::Frame& frame, uint32_t id, void*) {
     auto reply = frame;
     reply.type = Modbus::RESPONSE;
     reply.data[0] = 100 + frame.regAddress;
-    peer.sendFrame(reply, id, nullptr, nullptr);
+    peer.sendFrame(reply, id);
 }
 
 void detached_reply_and_cancelled_write() {

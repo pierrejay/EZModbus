@@ -56,20 +56,19 @@ struct Frame {
     size_t getCoils(bool* dst, size_t dstSize) const;
 
     // Setter functions for frame data
-    bool setRegisters(const std::vector<uint16_t>& src);
-    bool setRegisters(const std::initializer_list<uint16_t>& src);
-    bool setRegisters(const uint16_t* src, size_t len);     
-    bool setCoils(const std::vector<bool>& src);
-    bool setCoils(const std::vector<uint16_t>& src);
-    bool setCoils(const std::initializer_list<bool>& src);
-    bool setCoils(const std::initializer_list<uint16_t>& src);
-    bool setCoils(const bool* src, size_t len);
-    bool setCoils(const uint16_t* src, size_t len);
+    [[nodiscard]] bool setRegisters(const std::vector<uint16_t>& src);
+    [[nodiscard]] bool setRegisters(const std::initializer_list<uint16_t>& src);
+    [[nodiscard]] bool setRegisters(const uint16_t* src, size_t len);
+    [[nodiscard]] bool setCoils(const std::vector<bool>& src);
+    [[nodiscard]] bool setCoils(const std::vector<uint16_t>& src);
+    [[nodiscard]] bool setCoils(const std::initializer_list<bool>& src);
+    [[nodiscard]] bool setCoils(const bool* src, size_t len);
+    [[nodiscard]] bool setCoils(const uint16_t* src, size_t len);
     
     // Positioned setter functions for streaming operations (NO dynamic allocation)
-    bool setRegisters(const uint16_t* src, size_t len, size_t startRegIndex);
-    bool setCoils(const std::vector<bool>& src, size_t startCoilIndex);
-    bool setCoils(const bool* src, size_t len, size_t startCoilIndex);
+    [[nodiscard]] bool setRegisters(const uint16_t* src, size_t len, size_t startRegIndex);
+    [[nodiscard]] bool setCoils(const std::vector<bool>& src, size_t startCoilIndex);
+    [[nodiscard]] bool setCoils(const bool* src, size_t len, size_t startCoilIndex);
     
     // Type conversion setters with endianness support
     size_t setFloat(float value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
@@ -157,7 +156,7 @@ inline bool hasRequestedCount(const FrameMeta& request, const Frame& response) {
 inline std::array<uint16_t, FRAME_DATASIZE> packRegisters(const std::vector<uint16_t>& src) {
     std::array<uint16_t, FRAME_DATASIZE> result{};
     size_t count = std::min(src.size(), size_t(FRAME_DATASIZE));
-    memcpy(result.data(), src.data(), count * sizeof(uint16_t));
+    if (count) memcpy(result.data(), src.data(), count * sizeof(uint16_t));
     return result;
 }
 
@@ -190,138 +189,49 @@ inline std::array<uint16_t, FRAME_DATASIZE> packRegisters(const uint16_t* src, s
     return result;
 }
 
-/* @brief Pack coil data from a bool vector into data array format.
-    * @param src The source vector to pack the coils from.
-    * @note Returns an empty array if the source vector is empty.
-    * @return The array of registers with packed coils.
-    */
+namespace detail {
+// Build each word before storing it so src can point into the same Frame.
+template<class Source>
+inline void packBitsInto(std::array<uint16_t, FRAME_DATASIZE>& dst, const Source& src, size_t count) {
+    count = std::min(count, dst.size() * 16);
+    size_t words = 0;
+    for (size_t i = 0; i < count; i += 16) {
+        uint16_t word = 0;
+        for (size_t bit = 0; bit < 16 && i + bit < count; ++bit) {
+            if (src[i + bit]) word |= 1u << bit;
+        }
+        dst[words++] = word;
+    }
+    std::fill(dst.begin() + words, dst.end(), 0);
+}
+
+template<class Source>
+inline std::array<uint16_t, FRAME_DATASIZE> packBits(const Source& src, size_t count) {
+    std::array<uint16_t, FRAME_DATASIZE> result;
+    packBitsInto(result, src, count);
+    return result;
+}
+} // namespace detail
+
 inline std::array<uint16_t, FRAME_DATASIZE> packCoils(const std::vector<bool>& src) {
-    std::array<uint16_t, FRAME_DATASIZE> result{};
-    
-    // Pack 16 bits at once to optimize
-    for (size_t i = 0; i < src.size() && i < (FRAME_DATASIZE * 16); i += 16) {
-        uint16_t packed = 0;
-        for (size_t j = 0; j < 16 && (i + j) < src.size(); j++) {
-            if (src[i + j]) {
-                packed |= (1u << j);
-            }
-        }
-        result[i / 16] = packed;
-    }
-    return result;
+    return detail::packBits(src, src.size());
 }
 
-/* @brief Pack coil data from a uint16_t vector into data array format (0/non-zero -> bool).
-    * @param src The source vector to pack the coils from.
-    * @note Returns an empty array if the source vector is empty. Any non-zero value is considered true.
-    * @return The array of registers with packed coils.
-    */
 inline std::array<uint16_t, FRAME_DATASIZE> packCoils(const std::vector<uint16_t>& src) {
-    std::array<uint16_t, FRAME_DATASIZE> result{};
-    
-    // Pack 16 bits at once to optimize
-    for (size_t i = 0; i < src.size() && i < (FRAME_DATASIZE * 16); i += 16) {
-        uint16_t packed = 0;
-        for (size_t j = 0; j < 16 && (i + j) < src.size(); j++) {
-            if (src[i + j] != 0) {
-                packed |= (1u << j);
-            }
-        }
-        result[i / 16] = packed;
-    }
-    return result;
+    return detail::packBits(src, src.size());
 }
 
-/* @brief Pack coil data from a bool initializer list into data array format.
-    * @param src The source initializer list to pack the coils from.
-    * @note Returns an empty array if the source initializer list is empty.
-    * @return The array of registers with packed coils.
-    */
 inline std::array<uint16_t, FRAME_DATASIZE> packCoils(std::initializer_list<bool> src) {
-    std::array<uint16_t, FRAME_DATASIZE> result{};
-    
-    size_t bitIndex = 0;
-    for (bool bit : src) {
-        if (bitIndex >= FRAME_DATASIZE * 16) break;
-        
-        size_t wordIdx = bitIndex / 16;
-        size_t bitPos = bitIndex % 16;
-        if (bit) {
-            result[wordIdx] |= (1u << bitPos);
-        }
-        bitIndex++;
-    }
-    return result;
+    return detail::packBits(src.begin(), src.size());
 }
 
-/* @brief Pack coil data from a uint16_t initializer list into data array format (0/non-zero -> bool).
-    * @param src The source initializer list to pack the coils from.
-    * @note Returns an empty array if the source initializer list is empty. Any non-zero value is considered true.
-    * @return The array of registers with packed coils.
-    */
-inline std::array<uint16_t, FRAME_DATASIZE> packCoils(std::initializer_list<uint16_t> src) {
-    std::array<uint16_t, FRAME_DATASIZE> result{};
-    
-    size_t bitIndex = 0;
-    for (uint16_t val : src) {
-        if (bitIndex >= FRAME_DATASIZE * 16) break;
-        
-        size_t wordIdx = bitIndex / 16;
-        size_t bitPos = bitIndex % 16;
-        if (val != 0) {
-            result[wordIdx] |= (1u << bitPos);
-        }
-        bitIndex++;
-    }
-    return result;
-}
-
-/* @brief Pack coil data from a bool buffer into data array format.
-    * @param src The source buffer to pack the coils from.
-    * @param len The length of the source buffer.
-    * @note Returns an empty array if the source buffer is nullptr or len is 0.
-    * @return The array of registers with packed coils.
-    */
 inline std::array<uint16_t, FRAME_DATASIZE> packCoils(const bool* src, size_t len) {
-    std::array<uint16_t, FRAME_DATASIZE> result{};
-    if (!src || len == 0) return result;
-    
-    // Pack 16 bits at once to optimize
-    for (size_t i = 0; i < len && i < (FRAME_DATASIZE * 16); i += 16) {
-        uint16_t packed = 0;
-        for (size_t j = 0; j < 16 && (i + j) < len; j++) {
-            if (src[i + j]) {
-                packed |= (1u << j);
-            }
-        }
-        result[i / 16] = packed;
-    }
-    return result;
+    return detail::packBits(src, src ? len : 0);
 }
 
-/* @brief Pack coil data from a uint16_t buffer into data array format (0/non-zero -> bool).
-    * @param src The source buffer to pack the coils from.
-    * @param len The length of the source buffer.
-    * @note Returns an empty array if the source buffer is nullptr or len is 0. Any non-zero value is considered true.
-    * @return The array of registers with packed coils.
-    */
 inline std::array<uint16_t, FRAME_DATASIZE> packCoils(const uint16_t* src, size_t len) {
-    std::array<uint16_t, FRAME_DATASIZE> result{};
-    if (!src || len == 0) return result;
-    
-    // Pack 16 bits at once to optimize
-    for (size_t i = 0; i < len && i < (FRAME_DATASIZE * 16); i += 16) {
-        uint16_t packed = 0;
-        for (size_t j = 0; j < 16 && (i + j) < len; j++) {
-            if (src[i + j] != 0) {
-                packed |= (1u << j);
-            }
-        }
-        result[i / 16] = packed;
-    }
-    return result;
+    return detail::packBits(src, src ? len : 0);
 }
-
 
 // ===================================================================================
 // MODBUS FRAME METHODS IMPLEMENTATION
@@ -447,10 +357,8 @@ inline size_t Modbus::Frame::getCoils(bool* dst, size_t dstLen) const {
     * @return true if successful, false if the source vector is too large.
     */
 inline bool Modbus::Frame::setRegisters(const std::vector<uint16_t>& src) {
-    if (src.size() > FRAME_DATASIZE) return false;
-    
-    data = packRegisters(src);
-    regCount = std::min(src.size(), size_t(FRAME_DATASIZE));
+    if (src.size()) return setRegisters(src.data(), src.size());
+    clearData();
     return true;
 }
 
@@ -460,10 +368,8 @@ inline bool Modbus::Frame::setRegisters(const std::vector<uint16_t>& src) {
     * @return true if successful, false if the source list is too large.
     */
 inline bool Modbus::Frame::setRegisters(const std::initializer_list<uint16_t>& src) {
-    if (src.size() > FRAME_DATASIZE) return false;
-    
-    data = packRegisters(src);
-    regCount = std::min(src.size(), size_t(FRAME_DATASIZE));
+    if (src.size()) return setRegisters(src.begin(), src.size());
+    clearData();
     return true;
 }
 
@@ -476,8 +382,9 @@ inline bool Modbus::Frame::setRegisters(const std::initializer_list<uint16_t>& s
 inline bool Modbus::Frame::setRegisters(const uint16_t* src, size_t len) {
     if (!src || len == 0 || len > FRAME_DATASIZE) return false;
     
-    data = packRegisters(src, len);
-    regCount = std::min(len, size_t(FRAME_DATASIZE));
+    memmove(data.data(), src, len * sizeof(uint16_t));
+    std::fill(data.begin() + len, data.end(), 0);
+    regCount = len;
     return true;
 }
 
@@ -489,7 +396,7 @@ inline bool Modbus::Frame::setRegisters(const uint16_t* src, size_t len) {
 inline bool Modbus::Frame::setCoils(const std::vector<bool>& src) {
     if (src.size() > FRAME_DATASIZE * 16) return false;
     
-    data = packCoils(src);
+    detail::packBitsInto(data, src, src.size());
     regCount = src.size();
     return true;
 }
@@ -502,7 +409,7 @@ inline bool Modbus::Frame::setCoils(const std::vector<bool>& src) {
 inline bool Modbus::Frame::setCoils(const std::vector<uint16_t>& src) {
     if (src.size() > FRAME_DATASIZE * 16) return false;
     
-    data = packCoils(src);
+    detail::packBitsInto(data, src, src.size());
     regCount = src.size();
     return true;
 }
@@ -515,20 +422,7 @@ inline bool Modbus::Frame::setCoils(const std::vector<uint16_t>& src) {
 inline bool Modbus::Frame::setCoils(const std::initializer_list<bool>& src) {
     if (src.size() > FRAME_DATASIZE * 16) return false;
     
-    data = packCoils(src);
-    regCount = src.size();
-    return true;
-}
-
-/* @brief Set coil data from a uint16_t initializer list (0/non-zero -> bool).
-    * @param src The source initializer list to set the coils from.
-    * @note Updates both data array and regCount. Any non-zero value is considered true.
-    * @return true if successful, false if the source list is too large.
-    */
-inline bool Modbus::Frame::setCoils(const std::initializer_list<uint16_t>& src) {
-    if (src.size() > FRAME_DATASIZE * 16) return false;
-    
-    data = packCoils(src);
+    detail::packBitsInto(data, src.begin(), src.size());
     regCount = src.size();
     return true;
 }
@@ -542,7 +436,7 @@ inline bool Modbus::Frame::setCoils(const std::initializer_list<uint16_t>& src) 
 inline bool Modbus::Frame::setCoils(const bool* src, size_t len) {
     if (!src || len == 0 || len > FRAME_DATASIZE * 16) return false;
     
-    data = packCoils(src, len);
+    detail::packBitsInto(data, src, len);
     regCount = len;
     return true;
 }
@@ -556,7 +450,7 @@ inline bool Modbus::Frame::setCoils(const bool* src, size_t len) {
 inline bool Modbus::Frame::setCoils(const uint16_t* src, size_t len) {
     if (!src || len == 0 || len > FRAME_DATASIZE * 16) return false;
     
-    data = packCoils(src, len);
+    detail::packBitsInto(data, src, len);
     regCount = len;
     return true;
 }
@@ -572,7 +466,7 @@ inline bool Modbus::Frame::setRegisters(const uint16_t* src, size_t len, size_t 
     if (!src || len == 0 || startRegIndex > FRAME_DATASIZE || len > FRAME_DATASIZE - startRegIndex) return false;
     
     // Copy registers directly to specified position
-    memcpy(&data[startRegIndex], src, len * sizeof(uint16_t));
+    memmove(&data[startRegIndex], src, len * sizeof(uint16_t));
     return true;
 }
 

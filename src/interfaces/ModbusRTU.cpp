@@ -4,6 +4,7 @@
 
 #include "ModbusRTU.h"
 #include "ModbusRTUTask.hpp"
+#include "drivers/ModbusUARTTiming.hpp"
 
 namespace ModbusInterface {
 
@@ -17,8 +18,6 @@ RTU::RTU(ModbusHAL::UART& uart, Modbus::Role role, uint32_t responseMs)
       _rxBuffer(_rxBuf.data(), _rxBuf.size()),
       _txBuffer(_txBuf.data(), _txBuf.size()),
       _txMutex(),
-      _txResultCallback(nullptr),
-      _txCallbackCtx(nullptr),
       _rxEventQueue(nullptr),
       _rxTxTaskHandle(nullptr)
 {
@@ -59,6 +58,12 @@ RTU::Result RTU::begin() {
     _rxBuffer.clear();
     _uartHAL.flush_input();
 
+    // Configure the first RX frame before the task can start processing traffic.
+    if (_uartHAL.setTimeoutMicroseconds(_silenceOverrideUs.load()) != ESP_OK) {
+        beginCleanup();
+        return Error(ERR_CONFIG_FAILED, "failed to configure UART idle detection");
+    }
+
     _isInitialized = true; // Needed for the task not to terminate prematurely
 
     // Create the RX/TX task
@@ -80,179 +85,49 @@ RTU::Result RTU::begin() {
         return Error(ERR_INIT_FAILED, "failed to create rxTxTask");
     }
     
-    // Configure UART idle detection (silence time)
-    Result resIdleCfg = ERR_CONFIG_FAILED;
-    if (_silenceTimeUs > 0) {
-        // If the silence time was already set by the user, use it
-        resIdleCfg = updateUartIdleDetection();
-    } else {
-        // Otherwise, set the silence time based on the baud rate
-        resIdleCfg = setSilenceTimeBaud(); 
-    }
-    if (resIdleCfg != SUCCESS) {
-        _isInitialized = false;
-        killRxTxTask();
-        beginCleanup();
-        return Error(ERR_INIT_FAILED, "failed to configure UART idle detection");
-    }
-
-    Modbus::Debug::LOG_MSGF("Interface ready. UART Port: %d, silence time: %u us. Call setSilenceTimeMs to override", _uartHAL.getPort(), (uint32_t)_silenceTimeUs);
-    
     return Success();
 }
 
-/* @brief Set an arbitrary silence time in milliseconds
- * @param silenceTimeMs: The silence time to set
- * @return SUCCESS if the silence time has been set
- * @note Minimum silenceTimeMs is 1 ms
- * @note If the interface isn't initialized, the silence time will be applied when begin() is called
- */
-RTU::Result RTU::setSilenceTimeMs(uint32_t silenceTimeMs) {
-    // Calculate the new silence time in microseconds
-    if (silenceTimeMs < 1) silenceTimeMs = 1; 
-    if (silenceTimeMs > UINT32_MAX / 1000) silenceTimeMs = UINT32_MAX / 1000;
-    uint32_t newSilenceTimeUs = silenceTimeMs * 1000;
-    
-    // Apply the new silence time only if it's different from the current one
-    if (newSilenceTimeUs != _silenceTimeUs) {
-        _silenceTimeUs = newSilenceTimeUs;
-        // If the interface isn't yet initialized, the silence time will be applied when begin() is called
-        if (_isInitialized) {
-            Result resIdleCfg = updateUartIdleDetection();
-            if (resIdleCfg != SUCCESS) {
-                return Error(ERR_CONFIG_FAILED, "failed to apply silence time to UART HAL");
-            }
-        }
-    }
-
-    Modbus::Debug::LOG_MSGF("Silence time set to %u ms (%u us)", silenceTimeMs, newSilenceTimeUs);
-    return Success();
+RTU::Result RTU::setSilenceTimeMs(uint32_t ms) {
+    return setSilenceOverride(std::clamp<uint32_t>(ms, 1, UINT32_MAX / 1000) * 1000);
 }
 
-/* @brief Set the silence time based on a baud rate
- * @param baudRateFromUser: The baud rate to use for the calculation
- * @return SUCCESS if the silence time has been set
- * @note Uses 3.5T as specified in the Modbus standard + 200us margin
- * @note If the interface isn't initialized, the silence time will be applied when begin() is called
- */
 RTU::Result RTU::setSilenceTimeBaud() {
-    // Get the baud rate from the HAL
-    uint32_t baudRate = _uartHAL.getBaudrate();
-    if (baudRate == 0) {
-        return Error(ERR_CONFIG_FAILED, "HAL returned an invalid baud rate"); 
-    }
-    
-    // Calculate the silence time based on the baud rate
-    // Modbus RTU specification: 3.5 character times for frame separation
-    // For baud rates > 19200, use fixed 1.75 ms per specification
-    uint32_t newSilenceTimeUs;
-    if (baudRate > 19200) {
-        newSilenceTimeUs = 1750; // 1.75 ms
-    } else {
-        constexpr uint32_t bitsPerChar = 11;      // 1 start + 8 data + parity + stop
-        uint32_t charTimeUs = (bitsPerChar * 1000000UL) / baudRate;
-        newSilenceTimeUs = (charTimeUs * 35UL) / 10UL; // 3.5 chars = 35/10
-    }
+    return setSilenceOverride(0);
+}
 
-    // Apply the new silence time only if it's different from the current one
-    if (newSilenceTimeUs != _silenceTimeUs) {
-        _silenceTimeUs = newSilenceTimeUs;
-        // If the interface isn't yet initialized, the silence time will be applied when begin() is called
-        if (_isInitialized) {
-            Result resIdleCfg = updateUartIdleDetection();
-            if (resIdleCfg != SUCCESS) {
-                return Error(ERR_CONFIG_FAILED, "failed to apply silence time to UART HAL");
-            }
-        }
-    }
-
-    Modbus::Debug::LOG_MSGF("Silence time for baud rate %u bps set to %u us", baudRate, newSilenceTimeUs);
+RTU::Result RTU::setSilenceOverride(uint32_t us) {
+    Lock guard(_txMutex);
+    if (_isInitialized && _uartHAL.setTimeoutMicroseconds(us) != ESP_OK)
+        return Error(ERR_CONFIG_FAILED, "failed to update UART idle detection");
+    _silenceOverrideUs = us;
     return Success();
 }
 
-/* @brief Send a Modbus frame to the UART interface
- * @param frame: The frame to send
- * @param exchangeId: The exchange the frame belongs to
- * @param txCallback: The callback to call with the result of the TX operation
- * @param ctx: Context pointer passed to callback
- * @return Success if the frame has been accepted & sent to the UART TX queue
- * @note This method does not wait for the frame to be sent, it just encodes it
- *       and puts it in the TX buffer. The caller must wait for the rxTxTask
- *       to send a notification with the result of the TX operation.
- */
-RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) {
-    if (!_isInitialized) {
-        if (txCallback) txCallback(ERR_NOT_INITIALIZED, ctx);
-        return Error(ERR_NOT_INITIALIZED, "RTU interface not initialized");
-    }
-
-    if (_role != Modbus::SERVER || frame.type != Modbus::RESPONSE) {
-        if (txCallback) txCallback(ERR_INVALID_MSG_TYPE, ctx);
+RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t /*exchangeId*/) {
+    if (!_isInitialized) return Error(ERR_NOT_INITIALIZED);
+    if (_role != Modbus::SERVER || frame.type != Modbus::RESPONSE)
         return Error(ERR_INVALID_MSG_TYPE, "sendFrame is for server responses");
-    }
 
-    bool replacedByException = false;
-    Result failure = SUCCESS; // Reported through the callback once the mutex is released
-    const char* failureDesc = nullptr;
+    Lock guard(_txMutex);
+    if (!_isInitialized) return Error(ERR_NOT_INITIALIZED);
+    if (!_txBuffer.empty()) return Error(ERR_BUSY, "TX already in progress");
 
-    // Update TX buffer under critical section (mutex protection)
-    do {
-        Lock guard(_txMutex, 0); // try-lock no wait
-        if (!guard.isLocked() || _txBuffer.size() != 0) {
-            failure = ERR_BUSY; failureDesc = "TX already in progress";
-            break;
-        }
-        
-        // Checked again under the mutex: fenced by the destructor
-        if (!_isInitialized) {
-            failure = ERR_NOT_INITIALIZED; failureDesc = "RTU interface not initialized";
-            break;
-        }
-
-        _txResultCallback = txCallback; // Store the callback for rxTxTask
-        _txCallbackCtx = ctx; // Store the context for rxTxTask
-        // _txBuffer is considered free. Encode the frame.
-        auto encodeResult = ModbusCodec::RTU::encode(frame, _txBuffer);
-        if (encodeResult != ModbusCodec::SUCCESS) {
-            _txBuffer.clear(); // Don't leave the buffer in an invalid state
-            // Slave: a response that can't be encoded is replaced by SLAVE_DEVICE_FAILURE,
-            // so that the request is still answered
-            if (_role != Modbus::SLAVE || frame.type != Modbus::RESPONSE || Modbus::isBroadcastId(frame.slaveId) ||
-                !ModbusCodec::RTU::buildException(frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, _txBuffer)) {
-                _txBuffer.clear();
-                _txResultCallback = nullptr;
-                _txCallbackCtx = nullptr;
-                failure = ERR_INVALID_FRAME; failureDesc = "encoding failed";
-                break;
-            }
-            replacedByException = true;
-            _txResultCallback = nullptr; // The caller is notified of the encoding failure below, not of the exception TX
-            _txCallbackCtx = nullptr;
-        }
-
-        Modbus::Debug::LOG_MSGF("Encoded TX frame (%u bytes) for port %d", (uint32_t)_txBuffer.size(), (int)_uartHAL.getPort());
-        Modbus::Debug::LOG_HEXDUMP(_txBuffer);
-
-        // Signal to rxTxTask that a frame is ready in _txBuffer
-        if (!postTaskEvent(TASK_TX_REQUEST)) {
+    const bool fallback = ModbusCodec::RTU::encode(frame, _txBuffer) != ModbusCodec::SUCCESS;
+    if (fallback) {
+        _txBuffer.clear();
+        if (Modbus::isBroadcastId(frame.slaveId) ||
+            !ModbusCodec::RTU::buildException(frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, _txBuffer)) {
             _txBuffer.clear();
-            _txResultCallback = nullptr;
-            _txCallbackCtx = nullptr;
-            failure = ERR_BUSY; failureDesc = "UART event queue full, cannot signal the TX request";
-            break;
+            return Error(ERR_INVALID_FRAME, "encoding failed");
         }
-    } while (0); // Mutex released here (end of RAII scope)
+    }
 
-    // No callback under the mutex: the frame wasn't queued, nothing depends on the order
-    if (failure != SUCCESS) {
-        if (txCallback) txCallback(failure, ctx);
-        return Error(failure, failureDesc);
+    if (!postTaskEvent(TASK_TX_REQUEST)) {
+        _txBuffer.clear();
+        return Error(ERR_BUSY, "UART event queue full");
     }
-    if (replacedByException) {
-        if (txCallback) txCallback(ERR_INVALID_FRAME, ctx);
-        return Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE");
-    }
-    return Success(); 
+    return fallback ? Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE") : Success();
 }
 
 /* @brief Check if the interface is ready
@@ -263,25 +138,6 @@ bool RTU::isReady() {
     if (_role == Modbus::MASTER) return _exchanges.hasSpace();
     Lock guard(_txMutex, 0);
     return guard.isLocked() && _txBuffer.empty();
-}
-
-/* @brief Wait until no TX result callback registered with a context is pending or running
- * @param ctx The context passed to sendFrame()
- * @note Pending: a frame of ctx in the TX slot. Running: its callback, called once the slot is free
- *       (see handleTxRequest())
- * @note No wait from the rxTxTask itself (called from a callback)
- */
-void RTU::waitTxCallbackDone(void* ctx) {
-    if (xTaskGetCurrentTaskHandle() == _rxTxTaskHandle) return;
-    while (true) {
-        {
-            Lock guard(_txMutex);
-            const bool pending = _txBuffer.size() != 0 && _txCallbackCtx == ctx;
-            const bool running = _txCbFn && _txCbCtx == ctx;
-            if (!pending && !running) return;
-        }
-        vTaskDelay(1);
-    }
 }
 
 /* @brief Get the handle of the RX/TX task
@@ -389,30 +245,6 @@ RTU::Result RTU::processReceivedFrame(const ByteBuffer& frameBytes) {
     return Success();
 }
 
-/* @brief Update the UART idle detection delay from silenceTimeUs
- * @return SUCCESS if the idle detection has been updated
- * @note This method is called in begin() + when setSilenceTimeXXX() public methods are called, 
- *       if the interface is already initialized
- */
-RTU::Result RTU::updateUartIdleDetection() {
-    if (!_uartHAL.getRegisteredEventQueue()) {
-        return Error(ERR_CONFIG_FAILED, "UART not ready, cannot update idle detection timeout");
-    }
-
-    esp_err_t err = _uartHAL.setTimeoutMicroseconds(_silenceTimeUs);
-    if (err != ESP_OK) {
-        return Error(ERR_CONFIG_FAILED, esp_err_to_name(err));
-    }
-
-    Modbus::Debug::LOG_MSGF("UART idle detection time set to: %u us (frame-gap backstop: %u us)",
-                            (uint32_t)_silenceTimeUs, (uint32_t)_uartHAL.getRxFrameGapTimeoutUs());
-    return Success();
-}
-
-/* @brief Notify TX result via callback
- * @param res: The result of the TX operation
- * @note This method calls the TX callback with stored context
- */
 /* @brief Handle an UART event
  * @param event: The UART event to handle
  * @return SUCCESS if no critical error occured (buffer filled or event skipped)
@@ -504,7 +336,7 @@ void RTU::flushRxFrame() {
  * @note This method is called by the rxTxTask exclusively
  */
 RTU::Result RTU::handleTxRequest() {
-    Result send_res; // Sera initialisé dans la logique ci-dessous
+    Result send_res;
 
     if (_txBuffer.size() > 0) { 
         Modbus::Debug::LOG_MSGF("rxTxTask sending raw frame (%u bytes) from port %d", (uint32_t)_txBuffer.size(), (int)_uartHAL.getPort());
@@ -516,7 +348,8 @@ RTU::Result RTU::handleTxRequest() {
         // busy-wait only the sub-millisecond remainder for precision. Re-measuring guarantees the
         // minimum silence regardless of tick granularity / vTaskDelay alignment.
         // Read once: a setter may change it meanwhile (the subtraction would wrap)
-        const uint64_t silenceUs = _silenceTimeUs;
+        const auto manual = _silenceOverrideUs.load();
+        const uint64_t silenceUs = manual ? manual : ModbusHAL::timing::silenceUs(_uartHAL.getBaudrate());
         uint64_t lastTxElapsedUs = TIME_US() - _lastTxTimeUs;
         if (lastTxElapsedUs < silenceUs) {
             uint64_t remainingUs = silenceUs - lastTxElapsedUs;
@@ -550,25 +383,8 @@ RTU::Result RTU::handleTxRequest() {
         return send_res;
     }
 
-    // Server TX callbacks may enqueue a new response.
-    TxResultCallback txCallback;
-    void* txCallbackCtx;
-    {
-        Lock guard(_txMutex);
-        txCallback = _txResultCallback;
-        txCallbackCtx = _txCallbackCtx;
-        _txResultCallback = nullptr;
-        _txCallbackCtx = nullptr;
-        _txBuffer.clear(); // Safe because it's locked from sendFrame() call until we clear it here
-        _txCbFn = txCallback;
-        _txCbCtx = txCallbackCtx;
-    }
-    if (txCallback) {
-        txCallback(send_res, txCallbackCtx);
-        Lock guard(_txMutex);
-        _txCbFn = nullptr;
-        _txCbCtx = nullptr;
-    }
+    Lock guard(_txMutex);
+    _txBuffer.clear();
     return send_res;
 }
 
