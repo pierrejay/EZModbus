@@ -18,7 +18,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
-#include "freertos/timers.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_idf_version.h"
@@ -86,7 +85,7 @@ UART uartMaster({ .uartNum = MASTER_UART, .baud = BAUD_RATE, .config = UART::CON
                   .rxPin = MASTER_RX, .txPin = MASTER_TX, .dePin = GPIO_NUM_NC });
 UART uartSlave ({ .uartNum = SLAVE_UART,  .baud = BAUD_RATE, .config = UART::CONFIG_8N1,
                   .rxPin = SLAVE_RX,  .txPin = SLAVE_TX,  .dePin = GPIO_NUM_NC });
-ModbusRTU rtuMaster(uartMaster, Modbus::CLIENT);
+ModbusRTU rtuMaster(uartMaster, Modbus::CLIENT, BRIDGE_TIMEOUT_MS);
 ModbusRTU rtuSlave(uartSlave, Modbus::SERVER);
 
 TCP halDirectSrv(DIRECT_PORT);
@@ -113,7 +112,7 @@ uint32_t hr32 = 0;
 
 Modbus::StaticWordStore<NB_COILS + NB_DI + NB_HR + NB_IR + 3> store; // +2-register Word, slow Word, runtime Word
 ModbusServer server({ &rtuSlave, &tcpSlave }, store, SLAVE_ID);
-ModbusBridge bridge(tcpBridgeSlave, rtuMaster, BRIDGE_TIMEOUT_MS);
+ModbusBridge bridge(tcpBridgeSlave, rtuMaster);
 ModbusClient tcpDirect(tcpDirectMaster, DIRECT_TIMEOUT_MS);
 ModbusClient tcpGw(tcpGatewayMaster, GATEWAY_TIMEOUT_MS);
 
@@ -338,7 +337,7 @@ static void testAsync(ModbusClient& c, const char* path) {
     printf("-- async request (%s)\n", path);
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::READ_INPUT_REGISTERS,
                           .slaveId = SLAVE_ID, .regAddress = 7, .regCount = 1 };
-    asyncResult = ModbusClient::NODATA;
+    asyncResult = ModbusClient::PENDING;
     ModbusClient::Result res = c.sendRequest(req, [](ModbusClient::Result r, const Modbus::Frame* rsp, void*) {
         asyncResult = r;
         asyncValue = rsp ? rsp->getRegister(0) : 0;
@@ -355,7 +354,7 @@ static void testDirectTimeout() {
     uint16_t v = 0;
     Modbus::ExceptionCode exc;
     ModbusClient::Result res = tcpDirect.read(SLAVE_ID, Modbus::INPUT_REGISTER, SLOW_ADDR, 1, &v, &exc);
-    CHECK(res == ModbusClient::ERR_TIMEOUT, "slow Word: %s", ModbusClient::toString(res));
+    CHECK(res == ModbusClient::ERR_WAIT_TIMEOUT, "slow Word: %s", ModbusClient::toString(res));
     vTaskDelay(pdMS_TO_TICKS(SLOW_HANDLER_MS)); // Let the late answer arrive
     res = tcpDirect.read(SLAVE_ID, Modbus::INPUT_REGISTER, 2, 1, &v, &exc);
     CHECK_OK(res, exc, "after timeout");
@@ -484,10 +483,10 @@ extern "C" void app_main(void) {
     testGatewayTimeout();
     testBurst();
 
-    // Timer callbacks (client & bridge timeouts) run on the timer daemon's stack
-    printf("   timer daemon stack: %lu of %d bytes never used\n",
-           (unsigned long)uxTaskGetStackHighWaterMark(xTimerGetTimerDaemonTaskHandle()) * sizeof(StackType_t),
-           CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH);
+    printf("   unused stack (bytes) app=%lu RTU=%lu TCP=%lu\n",
+           (unsigned long)uxTaskGetStackHighWaterMark(nullptr),
+           (unsigned long)uxTaskGetStackHighWaterMark(rtuMaster.getRxTxTaskHandle()),
+           (unsigned long)uxTaskGetStackHighWaterMark(tcpDirectMaster.getRxTxTaskHandle()));
     printf("   heap: %lu -> %lu bytes free (min %lu), %lu ms\n",
            (unsigned long)heapStart, (unsigned long)esp_get_free_heap_size(),
            (unsigned long)esp_get_minimum_free_heap_size(),

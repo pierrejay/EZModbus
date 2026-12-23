@@ -3,6 +3,7 @@
  */
 
 #include "ModbusRTU.h"
+#include "ModbusRTUTask.hpp"
 
 namespace ModbusInterface {
 
@@ -10,8 +11,9 @@ namespace ModbusInterface {
 // PUBLIC METHODS
 // ===================================================================================
 
-RTU::RTU(ModbusHAL::UART& uart, Modbus::Role role)
-    : _uartHAL(uart),
+RTU::RTU(ModbusHAL::UART& uart, Modbus::Role role, uint32_t responseMs)
+    : IInterface(responseMs),
+      _uartHAL(uart),
       _rxBuffer(_rxBuf.data(), _rxBuf.size()),
       _txBuffer(_txBuf.data(), _txBuf.size()),
       _txMutex(),
@@ -21,7 +23,6 @@ RTU::RTU(ModbusHAL::UART& uart, Modbus::Role role)
       _rxTxTaskHandle(nullptr)
 {
     this->_role = role; 
-    _tracksExchange = true;
 }
 
 RTU::~RTU() {
@@ -185,6 +186,11 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
         return Error(ERR_NOT_INITIALIZED, "RTU interface not initialized");
     }
 
+    if (_role != Modbus::SERVER || frame.type != Modbus::RESPONSE) {
+        if (txCallback) txCallback(ERR_INVALID_MSG_TYPE, ctx);
+        return Error(ERR_INVALID_MSG_TYPE, "sendFrame is for server responses");
+    }
+
     bool replacedByException = false;
     Result failure = SUCCESS; // Reported through the callback once the mutex is released
     const char* failureDesc = nullptr;
@@ -203,16 +209,8 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
             break;
         }
 
-        // Master: the bus belongs to the requester of the active exchange
-        if (_role == Modbus::MASTER && !isActiveExchange(exchangeId)) {
-            failure = ERR_BUSY; failureDesc = "exchange not active (ended, or another requester's)";
-            break;
-        }
-        
         _txResultCallback = txCallback; // Store the callback for rxTxTask
         _txCallbackCtx = ctx; // Store the context for rxTxTask
-        if (_role == Modbus::MASTER && frame.type == Modbus::REQUEST) _rtt.store(); // Store the start time for master request
-
         // _txBuffer is considered free. Encode the frame.
         auto encodeResult = ModbusCodec::RTU::encode(frame, _txBuffer);
         if (encodeResult != ModbusCodec::SUCCESS) {
@@ -234,10 +232,6 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
 
         Modbus::Debug::LOG_MSGF("Encoded TX frame (%u bytes) for port %d", (uint32_t)_txBuffer.size(), (int)_uartHAL.getPort());
         Modbus::Debug::LOG_HEXDUMP(_txBuffer);
-
-        if (_role == Modbus::MASTER && frame.type == Modbus::REQUEST) {
-            _rtt.start(&_rtt.storeUs); // Start RTT for master request (using stored start time)
-        }
 
         // Signal to rxTxTask that a frame is ready in _txBuffer
         if (!postTaskEvent(TASK_TX_REQUEST)) {
@@ -266,9 +260,9 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxRe
  */
 bool RTU::isReady() {
     if (!_isInitialized) return false;
-    Lock guard(_txMutex, 0); // try-lock no wait
-    if (!guard.isLocked() || _txBuffer.size() > 0) return false;
-    return _role != Modbus::MASTER || activeExchange() == 0; // Master: the bus is busy until its exchange is released
+    if (_role == Modbus::MASTER) return _exchanges.hasSpace();
+    Lock guard(_txMutex, 0);
+    return guard.isLocked() && _txBuffer.empty();
 }
 
 /* @brief Wait until no TX result callback registered with a context is pending or running
@@ -390,10 +384,8 @@ RTU::Result RTU::processReceivedFrame(const ByteBuffer& frameBytes) {
         _rtt.end(); // Terminate RTT for received master response
     }
 
-    Modbus::Debug::LOG_MSG("Transmitting frame to the application layer...");
-    // Master: the response belongs to the active exchange (RTU has no transaction ID)
-    notifyCallbacks(receivedFrame, _role == Modbus::MASTER ? activeExchange() : 0);
-
+    if (_role == Modbus::MASTER) _exchanges.receive(receivedFrame, xTaskGetTickCount());
+    else notifyCallbacks(receivedFrame, 0);
     return Success();
 }
 
@@ -553,9 +545,12 @@ RTU::Result RTU::handleTxRequest() {
         send_res = Error(ERR_SEND_FAILED, "TX request processed but TX buffer was empty");
     }
 
-    // The TX slot is free before the callback: the requester may send its next frame from it. The
-    // result can't be applied to that frame: a requester sends nothing until its result is back.
-    // Destruction waits until the callback returned (_txCbFn/_txCbCtx, see waitTxCallbackDone())
+    if (_role == Modbus::MASTER) {
+        _txBuffer.clear();
+        return send_res;
+    }
+
+    // Server TX callbacks may enqueue a new response.
     TxResultCallback txCallback;
     void* txCallbackCtx;
     {
@@ -587,44 +582,7 @@ RTU::Result RTU::handleTxRequest() {
 void RTU::rxTxTask(void* rtu) { 
     RTU* self = static_cast<RTU*>(rtu);
 
-    while (self->_isInitialized) {
-        // Block on the UART event queue (no busy-wait: the task sleeps until an event or timeout).
-        // While a frame is being assembled, poll fast (1 tick) so the software silence fallback stays
-        // responsive; when idle, sleep on the long interval to yield CPU.
-        TickType_t waitTicks = (self->_rxBuffer.size() > 0)
-            ? pdMS_TO_TICKS(1)
-            : pdMS_TO_TICKS(RXTX_QUEUE_CHECK_TIMEOUT_MS);
-        if (waitTicks == 0) waitTicks = 1; // pdMS_TO_TICKS(1) rounds to 0 below a 1 kHz tick: keep it blocking
-        uart_event_t event;
-        bool gotEvent = (xQueueReceive(self->_rxEventQueue, &event, waitTicks) == pdTRUE);
-
-        // Get out of the loop if the task is not initialized, otherwise wait for the next event
-        if (!gotEvent) {
-            if (!self->_isInitialized) { break; }
-            // Frame-gap backstop: delimit the buffered frame when no HW idle-timeout event arrives -
-            // Kept as a safety net, but the primary delimiter is uart_set_always_rx_timeout() (enabled in begin())
-            uint64_t frameGapUs = self->_uartHAL.getRxFrameGapTimeoutUs();
-            if (self->_rxBuffer.size() > 0 && frameGapUs > 0 &&
-                (TIME_US() - self->_lastRxByteTimeUs) >= frameGapUs) {
-                Modbus::Debug::LOG_MSGF("Frame-gap backstop: processing RX buffer (%u bytes)", (uint32_t)self->_rxBuffer.size());
-                self->flushRxFrame();
-            }
-            continue;
-        }
-
-        switch (static_cast<int>(event.type)) {
-            case TASK_TX_REQUEST:   // A frame is ready in the TX buffer: send it
-                self->handleTxRequest();
-                break;
-            case TASK_WAKE_UP:      // Nothing to do: the loop checks _isInitialized
-                break;
-            default:                // UART driver event (data received...)
-                self->handleUartEvent(event); 
-                break;
-        } 
-
-        if (!self->_isInitialized) { break; }
-    } 
+    while (self->_isInitialized) self->processNextEvent();
 
     Modbus::Debug::LOG_MSGF("Modbus RxTx Task stopping for UART port %d", self->_uartHAL.getPort());
     self->_rxTxTaskParked = 1; // Last access to the object

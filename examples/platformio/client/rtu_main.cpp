@@ -151,7 +151,6 @@ void readSetpoints_Sync() {
     };
     
     // Send request and wait for response
-    // (tracker not provided -> waits until response received or timeout)
     Modbus::Frame response;
     auto result = client.sendRequest(request, response);
 
@@ -198,41 +197,23 @@ void readAlarms_Async() {
         .data = {}
     };
     
-    // Create frame for response and status tracker
-    Modbus::Frame response;
-    ModbusClient::Result tracker;
-
-    // Send request asynchronously
-    // (tracker provided -> returns immediately after transfer started)
-    auto result = client.sendRequest(request, response, &tracker);
-    
+    // Copy or consume the reply before returning from the interface task.
+    auto result = client.sendRequest(request, [](ModbusClient::Result status,
+                                                 const Modbus::Frame* response, void*) {
+        if (!response) {
+            Serial.printf("Alarm read failed (%s)\n", ModbusClient::toString(status));
+            return;
+        }
+        if (response->exceptionCode != Modbus::NULL_EXCEPTION) {
+            Serial.printf("Modbus exception (%s)\n", Modbus::toString(response->exceptionCode));
+            return;
+        }
+        unsigned active = 0;
+        for (size_t i = 0; i < response->regCount; ++i) active += response->getCoil(i);
+        Serial.printf("Active alarms %u\n", active);
+    });
     if (result != ModbusClient::SUCCESS) {
-        Serial.print("Failed to start alarm read: ");
-        Serial.println(ModbusClient::toString(result));
-        return;
-    }
-    
-    Serial.println("Alarm read request sent. Waiting for completion...");
-    
-    // Wait for the request to complete
-    // (usually this is done in another task/function)
-    while (tracker == ModbusClient::NODATA) {
-        delay(1);
-    }
-
-    // Check if the request was successful
-    if (tracker != ModbusClient::SUCCESS) {
-        Serial.printf("Failed to start alarm read: %s\n", ModbusClient::toString(tracker));
-        return;
-    } else if (response.exceptionCode != Modbus::NULL_EXCEPTION) {
-        Serial.printf("Modbus exception reading alarms: %s\n", Modbus::toString(response.exceptionCode));
-        return;
-    }
-
-    // Print all alarm states
-    Serial.println("Alarm read complete!");
-    for (size_t i = 0; i < response.regCount; i++) {
-        Serial.printf("Alarm %d: %s\n", i, response.getCoil(i) ? "ACTIVE" : "inactive");
+        Serial.printf("Alarm request refused (%s)\n", ModbusClient::toString(result));
     }
 }
 
@@ -256,11 +237,12 @@ void writeSetpoints_Callback() {
         .data       = Modbus::packRegisters({225, 450})
     };
 
-    // Simple context shared with the callback
+    // The context must outlive the asynchronous request.
     struct CbCtx { 
         volatile uint32_t& nb = totalUpdates;
         volatile uint32_t& time = lastUpdateTime;
-    } ctx;
+    };
+    static CbCtx ctx;
 
     // Static, non-capturing lambda -> decays to a function pointer
     static auto cb = [](ModbusClient::Result res, const Modbus::Frame* resp, void* ctx) {

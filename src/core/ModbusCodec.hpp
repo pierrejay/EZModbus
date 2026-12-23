@@ -231,6 +231,8 @@ namespace ModbusCodec {
         if (!isValidRegisterCount((uint16_t)frame.regCount, (uint8_t)frame.fc, frame.type)) {
                 return Error(ERR_INVALID_REG_COUNT);
         }
+        // The public Frame stores a logical bit, not the wire encoding (FF00/0000).
+        if (frame.fc == Modbus::WRITE_COIL && frame.data[0] > 1) return Error(ERR_INVALID_DATA);
         // isValidRegisterCount() already checks data size
         return Success();
     }

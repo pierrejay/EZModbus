@@ -74,7 +74,8 @@ public:
     // CONSTRUCTOR & PUBLIC METHODS
     // ===================================================================================
 
-    explicit RTU(ModbusHAL::UART& uart, Modbus::Role role = Modbus::MASTER);
+    explicit RTU(ModbusHAL::UART& uart, Modbus::Role role = Modbus::MASTER,
+                 uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
     virtual ~RTU();
 
     Result begin() override;
@@ -83,12 +84,16 @@ public:
     Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override;
     bool isReady() override;
     void waitTxCallbackDone(void* ctx) override;
-    TaskHandle_t getRxTxTaskHandle();
+    TaskHandle_t getRxTxTaskHandle() override;
 
 private:
     // ===================================================================================
     // PRIVATE MEMBERS
     // ===================================================================================
+
+    void wakeExchange() override {
+        _exchanges.wake([this] { return postTaskEvent(TASK_WAKE_UP); });
+    }
 
     // Serial communication
     ModbusHAL::UART& _uartHAL;
@@ -141,6 +146,7 @@ private:
     // TASKS
     // ===================================================================================
 
+    void processNextEvent();
     static void rxTxTask(void* rtu);
     StaticTask_t _rxTxTaskBuffer;
     StackType_t _rxTxTaskStack[RXTX_TASK_STACK_SIZE];

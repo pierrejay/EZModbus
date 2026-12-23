@@ -8,6 +8,8 @@ It aims to offers a refreshing alternative to other Modbus implementations by pr
 
 This documentation covers most aspects of the library from installation to advanced usage, with practical examples and API reference.
 
+Already using EZModbus? See the [upgrade guide](10-getting-started/103-migration.md).
+
 ## Key features
 
 - Compatible with both ESP-IDF & Arduino frameworks

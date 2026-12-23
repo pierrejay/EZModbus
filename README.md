@@ -8,9 +8,11 @@ C++ / FreeRTOS Modbus library for ESP32 with a user-friendly & thread-safe API:
 - Modbus RTU (UART/RS-485) & TCP (netif)
 - Client, Server & Bridge components, protocol-agnostic and freely composable
 - 100% static allocation by default
-- Client: flexible sync, async or callback-based requests
+- Client: blocking and callback requests, taking turns on a shared RTU or TCP interface
 - Server: native multi-register values (e.g. IEEE 754 floats)
 
 ## Documentation
+
+[Upgrading EZModbus](docs/10-getting-started/103-migration.md) covers the Client and Bridge changes.
 
 Complete documentation available on [Read the Docs](https://ezmodbus.readthedocs.io/) & in the `/docs` directory.

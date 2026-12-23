@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <unity.h>
 #include <EZModbus.h>
+#include "../AsyncAnswer.hpp"
 #include "test_params.h"
 #include <utils/ModbusLogger.hpp>
 #include "test_helpers.hpp"
@@ -232,7 +233,7 @@ void test_read_##Name##_sync() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, nullptr); \
+    auto result_case1 = client.sendRequest(request_case1, response_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, response_case1.exceptionCode); \
@@ -260,7 +261,7 @@ void test_read_##Name##_sync() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, nullptr); \
+    auto result = client.sendRequest(request, response); \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
@@ -280,7 +281,7 @@ void test_read_##Name##_sync() { \
 } \
 \
 void test_read_##Name##_async() { \
-    Modbus::Client::Result tracker_case1 = Modbus::Client::NODATA; \
+    AsyncAnswer answer_case1; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_READ_" #Name "_ASYNC - CASE 1: ASYNCHRONOUS READ W/ HELPER (NOW USING sendRequest)"); \
@@ -294,18 +295,18 @@ void test_read_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, &tracker_case1); \
-    while (tracker_case1 == Modbus::Client::NODATA) { \
+    auto result_case1 = answer_case1.start(client, request_case1, response_case1); \
+    while (answer_case1 == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker_case1); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, response_case1.exceptionCode); \
     TEST_ASSERT_EQUAL(FC, response_case1.fc); \
     TEST_ASSERT_EQUAL(Expect(Addr), response_case1.data[0]); \
     \
-    Modbus::Client::Result tracker = Modbus::Client::NODATA; \
+    AsyncAnswer answer; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_READ_" #Name "_ASYNC - CASE 2: ASYNCHRONOUS READ W/O HELPER"); \
@@ -319,15 +320,15 @@ void test_read_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, &tracker); \
+    auto result = answer.start(client, request, response); \
     /* Attente de fin de transfert */ \
-    while (tracker == Modbus::Client::NODATA) { \
+    while (answer == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer); \
     TEST_ASSERT_EQUAL(FC, response.fc); \
     TEST_ASSERT_EQUAL(TEST_SLAVE_ID, response.slaveId); \
     TEST_ASSERT_EQUAL(Expect(Addr), response.data[0]); \
@@ -346,7 +347,7 @@ void test_read_multiple_##Name() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, nullptr); \
+    auto result_case1 = client.sendRequest(request_case1, response_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, response_case1.exceptionCode); \
@@ -377,7 +378,7 @@ void test_read_multiple_##Name() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, nullptr); \
+    auto result = client.sendRequest(request, response); \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
@@ -400,7 +401,7 @@ void test_read_multiple_##Name() { \
 } \
 \
 void test_read_multiple_##Name##_async() { \
-    Modbus::Client::Result tracker_case1 = Modbus::Client::NODATA; \
+    AsyncAnswer answer_case1; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_READ_MULTIPLE_" #Name "_ASYNC - CASE 1: READ MULTIPLE W/ HELPER (NOW USING sendRequest)"); \
@@ -414,13 +415,13 @@ void test_read_multiple_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, &tracker_case1); \
-    while (tracker_case1 == Modbus::Client::NODATA) { \
+    auto result_case1 = answer_case1.start(client, request_case1, response_case1); \
+    while (answer_case1 == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker_case1); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, response_case1.exceptionCode); \
     TEST_ASSERT_EQUAL(FC, response_case1.fc); \
     TEST_ASSERT_EQUAL(MULTI_COUNT, response_case1.regCount); \
@@ -437,7 +438,7 @@ void test_read_multiple_##Name##_async() { \
         } \
     } \
     \
-    Modbus::Client::Result tracker = Modbus::Client::NODATA; \
+    AsyncAnswer answer; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_READ_MULTIPLE_" #Name "_ASYNC - CASE 2: READ MULTIPLE W/O HELPER"); \
@@ -451,15 +452,15 @@ void test_read_multiple_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, &tracker); \
+    auto result = answer.start(client, request, response); \
     /* Attente de fin de transfert */ \
-    while (tracker == Modbus::Client::NODATA) { \
+    while (answer == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer); \
     TEST_ASSERT_EQUAL(FC, response.fc); \
     TEST_ASSERT_EQUAL(TEST_SLAVE_ID, response.slaveId); \
     TEST_ASSERT_EQUAL(MULTI_COUNT, response.regCount); \
@@ -496,7 +497,7 @@ void test_read_max_##Name() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, nullptr); \
+    auto result_case1 = client.sendRequest(request_case1, response_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, response_case1.exceptionCode); \
@@ -538,7 +539,7 @@ void test_write_##Name##_sync() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, nullptr); \
+    auto result_case1 = client.sendRequest(request_case1, response_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
     if (result_case1 == Modbus::Client::SUCCESS && response_case1.exceptionCode == Modbus::NULL_EXCEPTION) { \
@@ -567,7 +568,7 @@ void test_write_##Name##_sync() { \
         readRequest_case1.fc = Modbus::READ_HOLDING_REGISTERS; \
     } \
     Modbus::Frame readResponse_case1; \
-    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1, nullptr); \
+    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, readOpResult_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readResponse_case1.exceptionCode); \
@@ -590,7 +591,7 @@ void test_write_##Name##_sync() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, nullptr); \
+    auto result = client.sendRequest(request, response); \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
@@ -602,12 +603,12 @@ void test_write_##Name##_sync() { \
     if (SingleFC == Modbus::WRITE_COIL) { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_COILS, .slaveId = TEST_SLAVE_ID, .regAddress = Addr, .regCount = 1}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) readValue = readResp.data[0]; \
     } else { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID, .regAddress = Addr, .regCount = 1}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) readValue = readResp.data[0]; \
     } \
     TEST_ASSERT_START(); \
@@ -617,7 +618,7 @@ void test_write_##Name##_sync() { \
 \
 void test_write_##Name##_async() { \
     int32_t writeResult_case1; \
-    Modbus::Client::Result tracker_case1 = Modbus::Client::NODATA; \
+    AsyncAnswer answer_case1; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_WRITE_" #Name "_ASYNC - CASE 1: ASYNCHRONOUS WRITE W/ HELPER (NOW USING sendRequest)"); \
@@ -633,13 +634,13 @@ void test_write_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, &tracker_case1); \
-    while (tracker_case1 == Modbus::Client::NODATA) { \
+    auto result_case1 = answer_case1.start(client, request_case1, response_case1); \
+    while (answer_case1 == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker_case1); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer_case1); \
     if (result_case1 == Modbus::Client::SUCCESS && response_case1.exceptionCode == Modbus::NULL_EXCEPTION) { \
         writeResult_case1 = 1; \
         TEST_ASSERT_EQUAL(SingleFC, response_case1.fc); \
@@ -666,7 +667,7 @@ void test_write_##Name##_async() { \
         readRequest_case1.fc = Modbus::READ_HOLDING_REGISTERS; \
     } \
     Modbus::Frame readResponse_case1; \
-    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1, nullptr); \
+    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, readOpResult_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readResponse_case1.exceptionCode); \
@@ -676,7 +677,7 @@ void test_write_##Name##_async() { \
     /* Reset ModbusTestServer registers before next case */ \
     resetModbusTestServerRegisters(); \
     \
-    Modbus::Client::Result tracker = Modbus::Client::NODATA; \
+    AsyncAnswer answer; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_WRITE_" #Name "_ASYNC - CASE 2: ASYNCHRONOUS WRITE W/O HELPER"); \
@@ -692,15 +693,15 @@ void test_write_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, &tracker); \
+    auto result = answer.start(client, request, response); \
     /* Attente de fin de transfert */ \
-    while (tracker == Modbus::Client::NODATA) { \
+    while (answer == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer); \
     TEST_ASSERT_EQUAL(SingleFC, response.fc); \
     TEST_ASSERT_EQUAL(TEST_SLAVE_ID, response.slaveId); \
     TEST_ASSERT_EQUAL(Addr, response.regAddress); \
@@ -709,7 +710,7 @@ void test_write_##Name##_async() { \
     if (SingleFC == Modbus::WRITE_COIL) { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_COILS, .slaveId = TEST_SLAVE_ID, .regAddress = Addr, .regCount = 1}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) { \
             auto coilValues = readResp.getCoils(); \
             TEST_ASSERT_EQUAL(1, coilValues.size()); \
@@ -720,7 +721,7 @@ void test_write_##Name##_async() { \
     } else { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID, .regAddress = Addr, .regCount = 1}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) { \
             TEST_ASSERT_EQUAL(1, readResp.regCount); \
             readValue = readResp.data[0]; \
@@ -749,7 +750,7 @@ void test_write_multiple_##Name() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, nullptr); \
+    auto result_case1 = client.sendRequest(request_case1, response_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
     if (result_case1 == Modbus::Client::SUCCESS && response_case1.exceptionCode == Modbus::NULL_EXCEPTION) { \
@@ -779,7 +780,7 @@ void test_write_multiple_##Name() { \
         readRequest_case1.fc = Modbus::READ_HOLDING_REGISTERS; \
     } \
     Modbus::Frame readResponse_case1; \
-    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1, nullptr); \
+    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, readOpResult_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readResponse_case1.exceptionCode); \
@@ -804,7 +805,7 @@ void test_write_multiple_##Name() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, nullptr); \
+    auto result = client.sendRequest(request, response); \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
@@ -817,7 +818,7 @@ void test_write_multiple_##Name() { \
     if (MultiFC == Modbus::WRITE_MULTIPLE_COILS) { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_COILS, .slaveId = TEST_SLAVE_ID, .regAddress = MULTI_START_ADDR, .regCount = MULTI_COUNT}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) { \
             auto coilValues = readResp.getCoils(); \
             TEST_ASSERT_EQUAL(MULTI_COUNT, coilValues.size()); \
@@ -832,7 +833,7 @@ void test_write_multiple_##Name() { \
     } else { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID, .regAddress = MULTI_START_ADDR, .regCount = MULTI_COUNT}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) { \
             TEST_ASSERT_EQUAL(MULTI_COUNT, readResp.regCount); \
             readValues.resize(readResp.regCount); \
@@ -848,7 +849,7 @@ void test_write_multiple_##Name() { \
 \
 void test_write_multiple_##Name##_async() { \
     int32_t writeResult_case1; \
-    Modbus::Client::Result tracker_case1 = Modbus::Client::NODATA; \
+    AsyncAnswer answer_case1; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_WRITE_MULTIPLE_" #Name "_ASYNC - CASE 1: WRITE MULTIPLE W/ HELPER (NOW USING sendRequest)"); \
@@ -867,13 +868,13 @@ void test_write_multiple_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, &tracker_case1); \
-    while (tracker_case1 == Modbus::Client::NODATA) { \
+    auto result_case1 = answer_case1.start(client, request_case1, response_case1); \
+    while (answer_case1 == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker_case1); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer_case1); \
     if (result_case1 == Modbus::Client::SUCCESS && response_case1.exceptionCode == Modbus::NULL_EXCEPTION) { \
         writeResult_case1 = 1; \
         TEST_ASSERT_EQUAL(MultiFC, response_case1.fc); \
@@ -901,7 +902,7 @@ void test_write_multiple_##Name##_async() { \
         readRequest_case1.fc = Modbus::READ_HOLDING_REGISTERS; \
     } \
     Modbus::Frame readResponse_case1; \
-    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1, nullptr); \
+    auto readOpResult_case1 = client.sendRequest(readRequest_case1, readResponse_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, readOpResult_case1); \
     TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readResponse_case1.exceptionCode); \
@@ -915,7 +916,7 @@ void test_write_multiple_##Name##_async() { \
     /* Reset ModbusTestServer registers before next case */ \
     resetModbusTestServerRegisters(); \
     \
-    Modbus::Client::Result tracker = Modbus::Client::NODATA; \
+    AsyncAnswer answer; \
     \
     Modbus::Logger::logln(); \
     Modbus::Logger::logln("TEST_WRITE_MULTIPLE_" #Name "_ASYNC - CASE 2: WRITE MULTIPLE W/O HELPER"); \
@@ -929,15 +930,15 @@ void test_write_multiple_##Name##_async() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response; \
-    auto result = client.sendRequest(request, response, &tracker); \
+    auto result = answer.start(client, request, response); \
     /* Attente de fin de transfert */ \
-    while (tracker == Modbus::Client::NODATA) { \
+    while (answer == Modbus::Client::PENDING) { \
         vTaskDelay(pdMS_TO_TICKS(1)); \
     } \
     \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); \
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker); \
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer); \
     TEST_ASSERT_EQUAL(MultiFC, response.fc); \
     TEST_ASSERT_EQUAL(TEST_SLAVE_ID, response.slaveId); \
     TEST_ASSERT_EQUAL(MULTI_START_ADDR, response.regAddress); \
@@ -947,7 +948,7 @@ void test_write_multiple_##Name##_async() { \
     if (MultiFC == Modbus::WRITE_MULTIPLE_COILS) { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_COILS, .slaveId = TEST_SLAVE_ID, .regAddress = MULTI_START_ADDR, .regCount = MULTI_COUNT}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) { \
             auto coilValues = readResp.getCoils(); \
             TEST_ASSERT_EQUAL(MULTI_COUNT, coilValues.size()); \
@@ -962,7 +963,7 @@ void test_write_multiple_##Name##_async() { \
     } else { \
         Modbus::Frame readReq = {.type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID, .regAddress = MULTI_START_ADDR, .regCount = MULTI_COUNT}; \
         Modbus::Frame readResp; \
-        result = client.sendRequest(readReq, readResp, nullptr); \
+        result = client.sendRequest(readReq, readResp); \
         if (result == Modbus::Client::SUCCESS && readResp.exceptionCode == Modbus::NULL_EXCEPTION) { \
             TEST_ASSERT_EQUAL(MULTI_COUNT, readResp.regCount); \
             readValues.resize(readResp.regCount); \
@@ -1005,7 +1006,7 @@ void test_write_max_##Name() { \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
     Modbus::Frame response_case1; \
-    auto result_case1 = client.sendRequest(request_case1, response_case1, nullptr); \
+    auto result_case1 = client.sendRequest(request_case1, response_case1); \
     TEST_ASSERT_START(); \
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result_case1); \
     if (result_case1 == Modbus::Client::SUCCESS && response_case1.exceptionCode == Modbus::NULL_EXCEPTION) { \
@@ -1037,8 +1038,7 @@ void test_request_timeout() {
     vTaskDelay(pdMS_TO_TICKS(100)); // Give time for suspension to take effect
 
     // Try to read a register
-    // int32_t value; // Not strictly needed if we only check tracker
-    Modbus::Client::Result tracker = Modbus::Client::NODATA;
+    AsyncAnswer answer;
     Modbus::Frame readRequest = {
         .type = Modbus::REQUEST,
         .fc = Modbus::READ_HOLDING_REGISTERS,
@@ -1048,11 +1048,7 @@ void test_request_timeout() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame readResponse; // Will not be filled
-    auto result = client.sendRequest(
-        readRequest,
-        readResponse,
-        &tracker // asynchronous mode to follow the timeout
-    );
+    auto result = answer.start(client, readRequest, readResponse);
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); // The send itself should succeed (request queued)
@@ -1063,13 +1059,13 @@ void test_request_timeout() {
     uint32_t timeoutDuration = Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS;
     while (Modbus::TIME_MS() - startTime < timeoutDuration + 100) {
         vTaskDelay(pdMS_TO_TICKS(1));
-        if (tracker == Modbus::Client::ERR_TIMEOUT) break;
+        if (answer == Modbus::Client::ERR_TIMEOUT) break;
         // client.poll(); // Client poll is now internal via its own task. User doesn't call it.
         // EZMODBUS_DELAY_MS(1); // Not needed, vTaskDelay handles delay
     }
     
     TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, tracker);
+    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, answer);
     
     // Reactivate the client's RX task
     mbt_uart.flush_input();
@@ -1085,10 +1081,6 @@ void test_request_timeout() {
     
     // Try to write a register (synchronous call, so client.sendRequest will block)
     // int32_t writeOpResult; // From old helper, not directly applicable
-    tracker = Modbus::Client::NODATA; // Tracker not used for sync call result, but can be observed if sendRequest is modified to update it even for sync.
-                                      // The current sendRequest in ModbusClient.cpp does not use the tracker if the call is synchronous (tracker arg is nullptr internally).
-                                      // However, the original test passed a tracker to a sync helper.
-                                      // For a synchronous sendRequest (nullptr tracker), the `result` itself will be ERR_TIMEOUT.
     Modbus::Frame writeRequest = {
         .type = Modbus::REQUEST,
         .fc = Modbus::WRITE_REGISTER,
@@ -1099,23 +1091,15 @@ void test_request_timeout() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame writeResponse;
-    result = client.sendRequest(
-        writeRequest,
-        writeResponse,
-        nullptr // Synchronous mode
-    );
+    result = client.sendRequest(writeRequest, writeResponse);
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, result);
 
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_REQUEST_TIMEOUT - CASE 2: TIMEOUT ON WRITE REQUEST (ASYNC)");
-    tracker = Modbus::Client::NODATA;
-     result = client.sendRequest(
-        writeRequest, // Same write request
-        writeResponse,
-        &tracker // Asynchronous mode
-    );
+
+     result = answer.start(client, writeRequest, writeResponse);
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); // Send initiated
@@ -1123,9 +1107,9 @@ void test_request_timeout() {
     startTime = Modbus::TIME_MS();
     while (Modbus::TIME_MS() - startTime < timeoutDuration + 100) {
         vTaskDelay(pdMS_TO_TICKS(1));
-        if (tracker == Modbus::Client::ERR_TIMEOUT) break;
+        if (answer == Modbus::Client::ERR_TIMEOUT) break;
     }
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, tracker);
+    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, answer);
 
 
     // Reactivate the client's RX task
@@ -1153,7 +1137,7 @@ void test_modbus_exceptions() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame readResponse;
-    auto result = client.sendRequest(readRequest, readResponse, nullptr);
+    auto result = client.sendRequest(readRequest, readResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); // Communication success
@@ -1175,7 +1159,7 @@ void test_modbus_exceptions() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame writeResponse;
-    result = client.sendRequest(writeRequest, writeResponse, nullptr);
+    result = client.sendRequest(writeRequest, writeResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result); // Communication success
@@ -1197,7 +1181,7 @@ void test_invalid_parameters() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame readCoilsResponse; // Will not be properly filled
-    auto result = client.sendRequest(readCoilsRequest, readCoilsResponse, nullptr);
+    auto result = client.sendRequest(readCoilsRequest, readCoilsResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
@@ -1217,7 +1201,7 @@ void test_invalid_parameters() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame writeCoilsResponse; // Will not be properly filled
-    result = client.sendRequest(writeCoilsRequest, writeCoilsResponse, nullptr);
+    result = client.sendRequest(writeCoilsRequest, writeCoilsResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
@@ -1234,7 +1218,7 @@ void test_invalid_parameters() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame readRegsResponse; // Will not be properly filled
-    result = client.sendRequest(readRegsRequest, readRegsResponse, nullptr);
+    result = client.sendRequest(readRegsRequest, readRegsResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
@@ -1253,7 +1237,7 @@ void test_invalid_parameters() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame writeRegsResponse; // Will not be properly filled
-    result = client.sendRequest(writeRegsRequest, writeRegsResponse, nullptr);
+    result = client.sendRequest(writeRegsRequest, writeRegsResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
@@ -1274,7 +1258,7 @@ void test_broadcast_read_rejected() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame broadcastReadResponse;
-    auto result = client.sendRequest(broadcastReadRequest, broadcastReadResponse, nullptr);
+    auto result = client.sendRequest(broadcastReadRequest, broadcastReadResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result); // Should be caught by client before sending
@@ -1293,7 +1277,7 @@ void test_broadcast_read_rejected() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame response;
-    result = client.sendRequest(request, response, nullptr);
+    result = client.sendRequest(request, response);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
@@ -1314,11 +1298,7 @@ void test_broadcast() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame broadcastWriteResponse;
-    auto result = client.sendRequest(
-        broadcastWriteRequest,
-        broadcastWriteResponse,
-        nullptr
-    );
+    auto result = client.sendRequest(broadcastWriteRequest, broadcastWriteResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
@@ -1340,7 +1320,7 @@ void test_broadcast() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame readCheckResponse;
-    result = client.sendRequest(readCheckRequest, readCheckResponse, nullptr);
+    result = client.sendRequest(readCheckRequest, readCheckResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
@@ -1360,17 +1340,13 @@ void test_broadcast() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_BROADCAST - CASE 2: ASYNC BROADCAST WRITE W/ HELPER");
     
-    Modbus::Client::Result tracker = Modbus::Client::NODATA;
+    AsyncAnswer answer;
     broadcastWriteRequest.data = Modbus::packRegisters({43});
-    result = client.sendRequest(
-        broadcastWriteRequest,
-        broadcastWriteResponse,
-        &tracker
-    );
+    result = answer.start(client, broadcastWriteRequest, broadcastWriteResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker);
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());
 
     while (!client.isReady()) {
         vTaskDelay(pdMS_TO_TICKS(1));
@@ -1378,7 +1354,7 @@ void test_broadcast() {
 
     vTaskDelay(pdMS_TO_TICKS(500));
     
-    result = client.sendRequest(readCheckRequest, readCheckResponse, nullptr);
+    result = client.sendRequest(readCheckRequest, readCheckResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
@@ -1408,11 +1384,11 @@ void test_broadcast() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame response;
-    result = client.sendRequest(request, response, &tracker);
+    result = answer.start(client, request, response);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tracker);
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());
 
     while (!client.isReady()) {
         vTaskDelay(pdMS_TO_TICKS(1));
@@ -1420,7 +1396,7 @@ void test_broadcast() {
 
     vTaskDelay(pdMS_TO_TICKS(500));
     
-    result = client.sendRequest(readCheckRequest, readCheckResponse, nullptr);
+    result = client.sendRequest(readCheckRequest, readCheckResponse);
     
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
@@ -1465,7 +1441,7 @@ static void concurrentTask(void* pv) {
         .exceptionCode= Modbus::NULL_EXCEPTION
     };
     Modbus::Frame resp;
-    auto result = client.sendRequest(req, resp, nullptr);
+    auto result = client.sendRequest(req, resp);
 
     xSemaphoreTake(sd->resultsMutex, portMAX_DELAY);
     sd->results[sd->nextSlot++] = result;
@@ -1483,8 +1459,8 @@ void test_concurrent_calls() {
     sync.resultsMutex = xSemaphoreCreateMutex();
     sync.doneSignal   = xSemaphoreCreateCounting(2, 0);
     sync.nextSlot     = 0;
-    sync.results[0]   = Modbus::Client::NODATA;
-    sync.results[1]   = Modbus::Client::NODATA;
+    sync.results[0]   = Modbus::Client::PENDING;
+    sync.results[1]   = Modbus::Client::PENDING;
     TEST_ASSERT_NOT_NULL(sync.startSignal);
     TEST_ASSERT_NOT_NULL(sync.resultsMutex);
     TEST_ASSERT_NOT_NULL(sync.doneSignal);
@@ -1516,15 +1492,12 @@ void test_concurrent_calls() {
     vTaskDelay(pdMS_TO_TICKS(50));
 }
 
-
-// Rule: the bus belongs to the requester until it releases it. While A waits for a slave that
-// doesn't answer, a second Client sharing the interface must not transmit (on a half-duplex bus,
-// it would collide with the awaited response), nor can anyone else release the bus.
+// Queue B while A waits for a silent server. Only A should time out.
 Modbus::Client secondClient(ezm);
 
-void test_bus_kept_by_owner_until_released() {
+void test_second_request_waits_for_timeout() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_BUS_KEPT_BY_OWNER_UNTIL_RELEASED");
+    Modbus::Logger::logln("TEST_SECOND_REQUEST_WAITS_FOR_TIMEOUT");
 
     static bool secondReady = false;
     if (!secondReady) secondReady = secondClient.begin() == Modbus::Client::SUCCESS;
@@ -1532,47 +1505,40 @@ void test_bus_kept_by_owner_until_released() {
     Modbus::Frame reqA = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = 99, // Silent
                            .regAddress = 0, .regCount = 1, .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
     Modbus::Frame respA;
-    volatile Modbus::Client::Result trackerA = Modbus::Client::NODATA;
-    const auto startA = client.sendRequest(reqA, respA, (Modbus::Client::Result*)&trackerA);
+    AsyncAnswer answerA;
+    const auto startA = answerA.start(client, reqA, respA);
     vTaskDelay(pdMS_TO_TICKS(50)); // A sent, waiting for its response
 
     Modbus::Frame reqB = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
                            .regAddress = READ_HOLDING_ADDR, .regCount = 1, .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
     Modbus::Frame respB;
-    volatile Modbus::Client::Result trackerB = Modbus::Client::NODATA;
-    const auto startB = secondClient.sendRequest(reqB, respB, (Modbus::Client::Result*)&trackerB);
-    ezm.release(UINT32_MAX, true); // An ID that isn't the active exchange
-    const bool readyAfterForeignRelease = ezm.isReady();
-
+    AsyncAnswer answerB;
+    const auto startB = answerB.start(secondClient, reqB, respB);
     // A times out & releases the bus: B gets through
     uint32_t t0 = Modbus::TIME_MS();
-    while (trackerA == Modbus::Client::NODATA && Modbus::TIME_MS() - t0 < Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 300) vTaskDelay(pdMS_TO_TICKS(5));
+    while (answerA == Modbus::Client::PENDING && Modbus::TIME_MS() - t0 < Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 300) vTaskDelay(pdMS_TO_TICKS(5));
     t0 = Modbus::TIME_MS();
-    while (trackerB == Modbus::Client::NODATA && Modbus::TIME_MS() - t0 < Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 300) vTaskDelay(pdMS_TO_TICKS(5)); // B, if it was admitted
-    const auto resB2 = secondClient.sendRequest(reqB, respB);
+    while (answerB == Modbus::Client::PENDING && Modbus::TIME_MS() - t0 < Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 300) vTaskDelay(pdMS_TO_TICKS(5)); // B, if it was admitted
 
     TEST_ASSERT_START();
     TEST_ASSERT_TRUE_MESSAGE(secondReady, "second client init failed");
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, startB);
+    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, answerA);
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answerB);
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, startA);
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::ERR_BUSY, startB, "B sent while A waits for its response");
-    TEST_ASSERT_FALSE_MESSAGE(readyAfterForeignRelease, "released by a requester that doesn't own it");
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, trackerA);
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, resB2, "B refused after A released");
     TEST_ASSERT_EQUAL(MBT_INIT_HOLDING_REGISTER_VALUE(READ_HOLDING_ADDR), respB.getRegister(0));
 
-    Modbus::Logger::logln("TEST_BUS_KEPT_BY_OWNER_UNTIL_RELEASED - OK");
+    Modbus::Logger::logln("TEST_SECOND_REQUEST_WAITS_FOR_TIMEOUT - OK");
     Modbus::Logger::logln();
 }
 
-// Rule: the frame can't be signalled to the interface task (UART event queue full, e.g. RX
-// flood): the claim of the bus is undone before the single TX callback, the request ends with a
-// TX failure, and another requester can send right after.
+// A full event queue already guarantees that the task will wake up.
 static volatile uint32_t queueFailureCallbacks = 0;
-static volatile Modbus::Client::Result queueFailureResult = Modbus::Client::NODATA;
+static volatile Modbus::Client::Result queueFailureResult = Modbus::Client::PENDING;
 
-void test_queue_failure_releases_bus() {
+void test_full_event_queue_still_drains() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_QUEUE_FAILURE_RELEASES_BUS");
+    Modbus::Logger::logln("TEST_FULL_EVENT_QUEUE_STILL_DRAINS");
 
     static bool secondReady = false;
     if (!secondReady) secondReady = secondClient.begin() == Modbus::Client::SUCCESS;
@@ -1595,85 +1561,21 @@ void test_queue_failure_releases_bus() {
     while (xQueueSend(events, &filler, 0) == pdTRUE) {}
 
     queueFailureCallbacks = 0;
-    queueFailureResult = Modbus::Client::NODATA;
+    queueFailureResult = Modbus::Client::PENDING;
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
                           .regAddress = READ_HOLDING_ADDR, .regCount = 1, .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
     const auto sendA = client.sendRequest(req, [](Modbus::Client::Result result, const Modbus::Frame*, void*) {
         queueFailureCallbacks = queueFailureCallbacks + 1;
         queueFailureResult = result;
     }, nullptr);
-    const bool readyAfter = ezm.isReady();
 
-    // Same with a requester sending directly: it releases its exchange from its TX callback
-    static int rawRequester;
-    static volatile uint32_t rawCallbacks;
-    static uint32_t rawExchangeId;
-    rawCallbacks = 0;
-    rawExchangeId = ezm.claimExchange(&rawRequester);
-    const auto rawSend = ezm.sendFrame(req, rawExchangeId, [](ModbusInterface::IInterface::Result, void*) {
-        rawCallbacks = rawCallbacks + 1;
-        ezm.release(rawExchangeId, false);
-    }, &rawRequester);
-    const bool readyAfterRaw = ezm.isReady();
-
-    xQueueReset(events);
     vTaskResume(ifTask);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    Modbus::Frame respB;
-    const auto resB = secondClient.sendRequest(req, respB);
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_TRUE_MESSAGE(secondReady, "second client init failed");
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::ERR_TX_FAILED, sendA, "request queued despite the full event queue");
-    TEST_ASSERT_EQUAL_MESSAGE(1, queueFailureCallbacks, "completion callback not called exactly once");
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_TX_FAILED, queueFailureResult);
-    TEST_ASSERT_TRUE_MESSAGE(readyAfter, "bus left claimed after the queuing failure");
-    TEST_ASSERT_NOT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, rawSend, "direct send queued despite the full event queue");
-    TEST_ASSERT_EQUAL_MESSAGE(1, rawCallbacks, "direct send: TX callback not called exactly once");
-    TEST_ASSERT_TRUE_MESSAGE(readyAfterRaw, "bus left claimed by a direct send that failed to queue");
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, resB, "B refused after A's queuing failure");
-    TEST_ASSERT_EQUAL(MBT_INIT_HOLDING_REGISTER_VALUE(READ_HOLDING_ADDR), respB.getRegister(0));
-
-    Modbus::Logger::logln("TEST_QUEUE_FAILURE_RELEASES_BUS - OK");
-    Modbus::Logger::logln();
-}
-
-// A synchronous TX failure is reported once the TX lock is released: the requester can send its
-// next frame from that callback. It used to be called under the lock, where that send got ERR_BUSY.
-static uint32_t reentrantExchangeId;
-static volatile ModbusInterface::IInterface::Result reentrantSend;
-static volatile uint32_t reentrantTxResults;
-
-void test_send_from_sync_failure_callback() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_SEND_FROM_SYNC_FAILURE_CALLBACK");
-
-    static int requester;
-    reentrantSend = ModbusInterface::IInterface::NODATA;
-    reentrantTxResults = 0;
-    reentrantExchangeId = ezm.claimExchange(&requester);
-    Modbus::Frame bad = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
-                          .regAddress = READ_HOLDING_ADDR, .regCount = 0, // Invalid: can't be encoded
-                          .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
-    const auto badRes = ezm.sendFrame(bad, reentrantExchangeId, [](ModbusInterface::IInterface::Result, void*) {
-        Modbus::Frame good = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS, .slaveId = TEST_SLAVE_ID,
-                               .regAddress = READ_HOLDING_ADDR, .regCount = 1, .data = {}, .exceptionCode = Modbus::NULL_EXCEPTION };
-        reentrantSend = ezm.sendFrame(good, reentrantExchangeId, [](ModbusInterface::IInterface::Result, void*) {
-            reentrantTxResults = reentrantTxResults + 1;
-        }, nullptr);
-    }, &requester);
-    uint32_t t0 = Modbus::TIME_MS();
-    while (reentrantTxResults == 0 && Modbus::TIME_MS() - t0 < 500) vTaskDelay(1);
-    vTaskDelay(pdMS_TO_TICKS(50)); // The slave's response
-    ezm.release(reentrantExchangeId, false);
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::ERR_INVALID_FRAME, badRes);
-    TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, reentrantSend, "send refused from a synchronous failure callback");
-    TEST_ASSERT_EQUAL_MESSAGE(1, reentrantTxResults, "TX result of the second frame not delivered once");
-
-    Modbus::Logger::logln("TEST_SEND_FROM_SYNC_FAILURE_CALLBACK - OK");
-    Modbus::Logger::logln();
+    Modbus::Frame out;
+    auto second = secondClient.sendRequest(req, out);
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, sendA);
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, second);
+    TEST_ASSERT_EQUAL(1, queueFailureCallbacks);
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, queueFailureResult);
 }
 
 // -----------------------------------------------------------------------------
@@ -1699,7 +1601,7 @@ static void cbStoreResult(Modbus::Client::Result res, const Modbus::Frame* resp,
 }
 
 static SemaphoreHandle_t gNoCtxSem = nullptr;
-static Modbus::Client::Result gNoCtxRes = Modbus::Client::NODATA;
+static Modbus::Client::Result gNoCtxRes = Modbus::Client::PENDING;
 static void cbNoCtx(Modbus::Client::Result res, const Modbus::Frame* resp, void* ctx) {
     gNoCtxRes = res;
     if (gNoCtxSem) xSemaphoreGive(gNoCtxSem);
@@ -1709,7 +1611,7 @@ void test_callback_success() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_CALLBACK_SUCCESS: ASYNCHRONOUS CALLBACK SUCCESS");
     // ---------- With userCtx ----------
-    CbData data{ xSemaphoreCreateBinary(), Modbus::Client::NODATA, 0 };
+    CbData data{ xSemaphoreCreateBinary(), Modbus::Client::PENDING, 0 };
 
     Modbus::Frame req = {
         .type = Modbus::REQUEST,
@@ -1730,9 +1632,9 @@ void test_callback_success() {
 
     // ---------- Without userCtx ----------
     gNoCtxSem = xSemaphoreCreateBinary();
-    gNoCtxRes = Modbus::Client::NODATA;
+    gNoCtxRes = Modbus::Client::PENDING;
 
-    res = client.sendRequest(req, cbNoCtx, nullptr);
+    res = client.sendRequest(req, cbNoCtx);
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res);
     TEST_ASSERT_EQUAL(pdTRUE, xSemaphoreTake(gNoCtxSem, pdMS_TO_TICKS(Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 200)));
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, gNoCtxRes);
@@ -1750,7 +1652,7 @@ void test_callback_timeout() {
     vTaskDelay(pdMS_TO_TICKS(50));
 
     // ---------- With userCtx ----------
-    CbData data{ xSemaphoreCreateBinary(), Modbus::Client::NODATA, 0 };
+    CbData data{ xSemaphoreCreateBinary(), Modbus::Client::PENDING, 0 };
     Modbus::Frame req = {
         .type = Modbus::REQUEST,
         .fc = Modbus::READ_HOLDING_REGISTERS,
@@ -1767,7 +1669,7 @@ void test_callback_timeout() {
 
     // ---------- Without userCtx ----------
     gNoCtxSem = xSemaphoreCreateBinary();
-    gNoCtxRes = Modbus::Client::NODATA;
+    gNoCtxRes = Modbus::Client::PENDING;
     res = client.sendRequest(req, cbNoCtx);
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, res);
     TEST_ASSERT_EQUAL(pdTRUE, xSemaphoreTake(gNoCtxSem, pdMS_TO_TICKS(Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 500)));
@@ -1813,19 +1715,19 @@ void test_rx_zero_byte_read_keeps_buffer() {
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
     Modbus::Frame resp;
-    Modbus::Client::Result tracker = Modbus::Client::NODATA;
-    auto sendRes = client.sendRequest(req, resp, &tracker);
+    AsyncAnswer answer;
+    auto sendRes = answer.start(client, req, resp);
     vTaskDelay(pdMS_TO_TICKS(20)); // Request on the wire, queued behind the ghost event
     vTaskResume(serverRxTask);
     uint32_t t0 = Modbus::TIME_MS();
-    while (tracker == Modbus::Client::NODATA && Modbus::TIME_MS() - t0 < Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 500) {
+    while (answer == Modbus::Client::PENDING && Modbus::TIME_MS() - t0 < Modbus::Client::DEFAULT_REQUEST_TIMEOUT_MS + 500) {
         vTaskDelay(1);
     }
 
     TEST_ASSERT_START();
     TEST_ASSERT_TRUE_MESSAGE(injected, "ghost event not injected");
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, sendRes);
-    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, tracker, "request after a 0-byte read not answered");
+    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, answer, "request after a 0-byte read not answered");
     TEST_ASSERT_EQUAL_UINT16(0x1234, resp.data[0]);
 }
 
@@ -1914,7 +1816,7 @@ void test_runtime_uart_reconfig() {
             .exceptionCode = Modbus::NULL_EXCEPTION
         };
         Modbus::Frame resp;
-        auto res = client.sendRequest(req, resp, nullptr);  // nullptr = synchronous
+        auto res = client.sendRequest(req, resp);  // nullptr = synchronous
         TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, res, "Baseline read before reconfig should succeed");
         TEST_ASSERT_EQUAL_MESSAGE(MBT_INIT_HOLDING_REGISTER_VALUE(READ_HOLDING_ADDR), resp.getRegister(0),
             "Baseline read value mismatch");
@@ -1947,7 +1849,7 @@ void test_runtime_uart_reconfig() {
             .exceptionCode = Modbus::NULL_EXCEPTION
         };
         Modbus::Frame resp;
-        auto res = client.sendRequest(req, resp, nullptr);
+        auto res = client.sendRequest(req, resp);
         TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, res, "Read after reconfig to 19200 8E1 should succeed");
         TEST_ASSERT_EQUAL_MESSAGE(MBT_INIT_HOLDING_REGISTER_VALUE(READ_HOLDING_ADDR), resp.getRegister(0),
             "Read value after reconfig mismatch");
@@ -1975,7 +1877,7 @@ void test_runtime_uart_reconfig() {
             .exceptionCode = Modbus::NULL_EXCEPTION
         };
         Modbus::Frame resp;
-        auto res = client.sendRequest(req, resp, nullptr);
+        auto res = client.sendRequest(req, resp);
         TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::SUCCESS, res, "Read after restoring original config should succeed");
         TEST_ASSERT_EQUAL_MESSAGE(MBT_INIT_HOLDING_REGISTER_VALUE(READ_HOLDING_ADDR), resp.getRegister(0),
             "Read value after restore mismatch");
@@ -2011,10 +1913,11 @@ void test_destroy_while_transmitting() {
         .data = {},
         .exceptionCode = Modbus::NULL_EXCEPTION
     };
-    static int requester;
-    const auto sendRes = ezm.sendFrame(req, ezm.claimExchange(&requester), nullptr, nullptr);
+    Modbus::Exchange slot;
+    const auto sendRes = ezm.submit(slot, req, [](Modbus::Exchange::Result, const Modbus::Frame*, void*) {});
     vTaskDelay(pdMS_TO_TICKS(20)); // The interface task is now transmitting
 
+    ezm.close(&slot);
     ezm.~RTU();
     const UBaseType_t afterDestroy = uxTaskGetNumberOfTasks();
     vTaskDelay(pdMS_TO_TICKS(500)); // Before the fix, let the still-running task end before reusing the object
@@ -2026,7 +1929,7 @@ void test_destroy_while_transmitting() {
     client.begin();
 
     TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, sendRes, "cannot start the transmission");
+    TEST_ASSERT_EQUAL_MESSAGE(Modbus::Exchange::SUCCESS, sendRes, "cannot start the transmission");
     TEST_ASSERT_EQUAL_MESSAGE(baseline - 1, afterDestroy, "interface task still running after destruction");
     TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::IInterface::SUCCESS, beginRes, "cannot attach a new interface to the UART");
     TEST_ASSERT_EQUAL_MESSAGE(baseline, uxTaskGetNumberOfTasks(), "unexpected task count after re-init");
@@ -2193,9 +2096,8 @@ void setup() {
     RUN_TEST(test_callback_success);
     RUN_TEST(test_callback_timeout);
     RUN_TEST(test_concurrent_calls);
-    RUN_TEST(test_bus_kept_by_owner_until_released);
-    RUN_TEST(test_queue_failure_releases_bus);
-    RUN_TEST(test_send_from_sync_failure_callback);
+    RUN_TEST(test_second_request_waits_for_timeout);
+    RUN_TEST(test_full_event_queue_still_drains);
 
     // Helper template tests
     RUN_TEST(test_helper_read_uint16_holding_registers);

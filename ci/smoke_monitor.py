@@ -1,7 +1,7 @@
 """Reset the board, print its console and exit with the smoke test verdict.
 
 Usage: smoke_monitor.py <port> <timeout_s>
-Exit code: 0 on "SMOKE PASS", 1 on "SMOKE FAIL", a crash, a reboot or a timeout.
+Exit code: 0 on "SMOKE PASS", 1 on "SMOKE FAIL", a watchdog alert, a crash, a reboot or a timeout.
 """
 import sys
 import time
@@ -46,6 +46,10 @@ def main():
             print(line, flush=True)
             if line.startswith("SMOKE START"):
                 started = True
+            elif started and "Task watchdog got triggered" in line:
+                # ESP-IDF can report starvation and continue to SMOKE PASS.
+                print("SMOKE FAIL: task watchdog", flush=True)
+                return 1
             elif started and line.startswith("SMOKE PASS"):
                 return 0
             elif started and line.startswith("SMOKE FAIL"):

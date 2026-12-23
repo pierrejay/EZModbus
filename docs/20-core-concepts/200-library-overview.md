@@ -16,7 +16,7 @@ Once initialized, the library handles all the low-level details:
     * **Modbus RTU** over RS-485 via UART, optional DE/RE control
     * **Modbus TCP** over WiFi/Ethernet/netif (ESP32), Ethernet (Pico + CH9120)
 * **Flexible Application Layer**
-    * **Client**: synchronous/blocking or asynchronous reads/writes with result trackers or callbacks
+    * **Client**: blocking reads and writes or asynchronous requests with a response callback
     * **Server**: direct‐pointer or callback register access, automatic validation and exception handling
     * **Bridge**: link any two interfaces (RTU↔︎TCP, RTU↔︎RTU, TCP↔︎TCP) for transparent proxying
 * **Standards Compliance**
@@ -91,5 +91,5 @@ namespace ModbusTypeDef {
 Usually, the HAL, interface & application objects live for the whole program and there is nothing to care about. If you create & destroy them at runtime, follow these rules:
 
 * Each layer must outlive the ones using it: destroy the applications (Client, Server, Bridge) first, then the interface, then the HAL. Objects declared in this order in the same scope are destroyed in the reverse order automatically.
-* A destructor waits until no background task uses the object anymore (callback running, frame being sent): up to several seconds during a TCP reconnection. A request still pending is aborted (best effort).
+* Destroy a requester after its external calls have returned. Its destructor removes queued work and waits for an active callback. A committed transmission may continue. Interface destruction joins the task and can take several seconds during TCP connection setup.
 * Never destroy an object from a callback (response, request handler, TX result or timeout), even another object's: hand the destruction over to an application task, without waiting for it. Nor while another task may still use it (e.g. sending requests).

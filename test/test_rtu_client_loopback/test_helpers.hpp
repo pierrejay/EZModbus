@@ -365,7 +365,7 @@ static void oversizedWriteTask(void* arg) {
 }
 
 void test_helper_write_oversized_qty() {
-    OversizedWrite w = { Modbus::Client::NODATA, Modbus::Client::NODATA, 0, false };
+    OversizedWrite w = { Modbus::Client::PENDING, Modbus::Client::PENDING, 0, false };
     xTaskCreateStatic(oversizedWriteTask, "oversizedWrite", sizeof(oversizedWriteStack) / sizeof(StackType_t),
                       &w, 1, oversizedWriteStack, &oversizedWriteTcb);
     uint32_t t0 = Modbus::TIME_MS();

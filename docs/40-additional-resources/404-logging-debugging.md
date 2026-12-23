@@ -27,11 +27,17 @@ Due to the multi-threaded nature of the library, EZModbus uses a custom thread-s
 
 To enable debug, add the `EZMODBUS_DEBUG` compile flag. Refer to the section [Settings (compile flags)](../40-additional-resources/401-settings-compile-flags.md) for PlatformIO & IDF guidelines.
 
+## Queue behavior
+
+The logger queues up to 16 messages by default (`EZMODBUS_LOG_Q_SIZE`). When the queue is full, it drops new messages so that Modbus tasks can keep running. A gap in a debug trace does not necessarily mean a frame was lost.
+
+When the FreeRTOS tick is longer than 5 ms (for example, 10 ms at 100 Hz), the logger writes up to four queued messages and then waits one tick. This gives the idle task time to run even during sustained debug output.
+
 ## Default outputs & settings
 
 - **Arduino/PlatformIO:** logs go to `Serial` by default (i.e. USB CDC on most ESP32 boards). You can redirect to another `HardwareSerial` with `EZMODBUS_LOG_OUTPUT`.
 
 - **ESP-IDF:** logs go to the IDF console (`printf` to stdout). The console destination is configured in menuconfig: `ESP System Settings → Channel for console output` (USB CDC/JTAG or UART). No direct UART driver handling is performed by EZModbus anymore since v1.1.5.
-    Request timeouts are handled on the FreeRTOS timer task, which needs more stack with debug traces: set `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096` (`Component config → FreeRTOS → Kernel → configTIMER_TASK_STACK_DEPTH`; the default 2048 overflows, the build warns about it).
+    Request timeouts and callbacks run on the interface task. Check its remaining stack with debug traces enabled.
 
 Other debug settings are explained in the [Settings (compile flags)](../40-additional-resources/401-settings-compile-flags.md) section.
