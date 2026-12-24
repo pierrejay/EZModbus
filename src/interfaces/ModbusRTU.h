@@ -82,10 +82,10 @@ public:
                  uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
     virtual ~RTU();
 
-    Result begin() override;
-    Result setSilenceTimeMs(uint32_t silenceTimeMs);
-    Result setSilenceTimeBaud(); 
-    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) override;
+    [[nodiscard]] Result begin() override;
+    [[nodiscard]] Result setSilenceTimeMs(uint32_t silenceTimeMs);
+    [[nodiscard]] Result setSilenceTimeBaud();
+    [[nodiscard]] Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) override;
     TaskHandle_t getRxTxTaskHandle() override;
 
 private:

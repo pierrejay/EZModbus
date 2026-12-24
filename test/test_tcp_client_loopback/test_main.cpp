@@ -143,7 +143,7 @@ void resetModbusTestServerRegisters() {
 // ModbusTestServer task
 void ModbusTestServerTask(void* pvParameters) {
     // Start HAL server (listening) if not already started
-    halForServer.begin();
+    if (!halForServer.begin()) { Modbus::Logger::logln("TCP server HAL init failed"); vTaskDelete(nullptr); }
     // Initialize Modbus TCP test server interface and Modbus::Server application
     auto ifcInitRes = mbt.begin();
     if (ifcInitRes != ModbusInterface::IInterface::SUCCESS) {
@@ -1371,9 +1371,11 @@ ModbusInterface::TCP rawServerClientIfc(rawServerClientHal, Modbus::CLIENT, RAW_
 Modbus::Client rawServerClient(rawServerClientIfc, RAW_SERVER_CLIENT_TIMEOUT_MS);
 
 static void beginRawServerClient() {
-    rawServerClientHal.begin(); // No-op (returns false) once running
-    rawServerClientIfc.begin();
-    rawServerClient.begin();
+    static bool started = false;
+    if (started) return;
+    TEST_ASSERT_TRUE(rawServerClientHal.begin());
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, rawServerClient.begin());
+    started = true;
 }
 
 // Close the raw server side & wait for the client HAL to notice it (disconnected)
@@ -2096,9 +2098,10 @@ static void beginIsolatedServer(void (*app)(const Modbus::Frame& request, uint32
     static bool initialized = false;
     if (initialized) return;
     TEST_ASSERT_TRUE(isolatedServerHal.begin());
-    isolatedServerIf.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void*) {
+    const auto registered = isolatedServerIf.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void*) {
         if (isolatedServerApp) isolatedServerApp(request, exchangeId);
     }, nullptr);
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, registered);
     TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, isolatedServerIf.begin());
     initialized = true;
 }
@@ -2207,7 +2210,8 @@ void test_server_response_not_sent_to_reused_socket() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xAAAA;
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     // Client A: request, then disconnect while the application is processing it
@@ -2260,7 +2264,8 @@ void test_server_safety_timeout_spares_queued_response() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = slow ? 0xAAAA : 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     int sockA = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2424,7 +2429,8 @@ void test_server_closed_connection_purged() {
             purgeAdmitted.fetch_add(1);
             return;
         }
-        isolatedServerIf.sendFrame(deferredResponse(9), exchangeId);
+        if (isolatedServerIf.sendFrame(deferredResponse(9), exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     constexpr size_t N = ModbusInterface::TCP::TX_SLOTS;
@@ -2510,7 +2516,8 @@ void test_hal_server_full_evicts_idle_connection() {
     if (N < 4) TEST_IGNORE_MESSAGE("needs 4 sockets at least");
 
     beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
-        isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId);
+        if (isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
     const bool emptyAtStart = waitSocketCount(isolatedServerHal, 0, 2000); // Previous tests' sockets closed
 
@@ -2609,7 +2616,8 @@ void test_server_one_response_per_transaction() {
         response.data[0] = 0xAAAA;
         const auto token = isolatedServerIf.watchExchange(exchangeId);
         const bool open = token.valid();
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
         watchRevoked = open && !token.valid() && !isolatedServerIf.watchExchange(exchangeId).valid();
         response.data[0] = 0xBBBB;
         secondResponseResult = isolatedServerIf.sendFrame(response, exchangeId);
@@ -2658,7 +2666,8 @@ void test_server_rx_reused_socket_mid_frame() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     // Client A: start of a header, the interface waits for the rest
@@ -2931,7 +2940,7 @@ void test_hal_direct_begin_stores_config() {
     uint32_t t0 = Modbus::TIME_MS();
     while (spareClientHal.isClientConnected() && Modbus::TIME_MS() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
     const uint8_t byte = 0x00;
-    spareClientHal.sendMsg(&byte, 1); // Reconnects
+    const bool sent = spareClientHal.sendMsg(&byte, 1); // Reconnects
     int peer2 = -1;
     if (listenSock >= 0) {
         fd_set fds;
@@ -2954,7 +2963,7 @@ void test_hal_direct_begin_stores_config() {
     TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::TCP::SUCCESS, serverIfcRes, "server interface didn't begin");
     TEST_ASSERT_TRUE_MESSAGE(listenSock >= 0 && clientBegun && peer >= 0, "beginClient() didn't connect");
     TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::TCP::SUCCESS, clientIfcRes, "client interface didn't begin");
-    TEST_ASSERT_TRUE_MESSAGE(peer2 >= 0, "client HAL didn't reconnect");
+    TEST_ASSERT_TRUE_MESSAGE(sent && peer2 >= 0, "client HAL didn't reconnect");
 
     Modbus::Logger::logln("TEST_HAL_DIRECT_BEGIN_STORES_CONFIG - OK");
     Modbus::Logger::logln();
@@ -3470,11 +3479,11 @@ void test_server_second_connection_served() {
 
     // Second client, connected beforehand (served at once)
     static ModbusHAL::TCP tempHal(LOOPBACK_IP_STR, MODBUS_PORT);
-    tempHal.begin();
+    TEST_ASSERT_TRUE(tempHal.begin());
     static ModbusInterface::TCP tempIfc(tempHal, Modbus::CLIENT);
-    tempIfc.begin();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, tempIfc.begin());
     static Modbus::Client tempClient(tempIfc);
-    tempClient.begin();
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tempClient.begin());
     Modbus::Frame warmResp;
     const auto warmRes = tempClient.sendRequest(req, warmResp);
 
@@ -3523,21 +3532,21 @@ void test_client_reconnect_on_first_request() {
     new (&client) Modbus::Client(ezm);
     
     // Restart the client HAL, client should appear disconnected
-    halForClient.begin();
+    TEST_ASSERT_TRUE(halForClient.begin());
     TEST_ASSERT_START();
     TEST_ASSERT_FALSE(halForClient.isClientConnected());
     
     // Restart the client & client interface
-    ezm.begin();
-    client.begin();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, ezm.begin());
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, client.begin());
     
     // Resume the server task & restart the server HAL
     vTaskResume(modbusTestServerTaskHandle);
-    halForServer.begin();
+    TEST_ASSERT_TRUE(halForServer.begin());
     
     // Reconstruct server interface & restart it
     new (&mbt) ModbusInterface::TCP(halForServer, Modbus::SERVER);
-    mbt.begin();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, mbt.begin());
     
     // Reconstruct Modbus server & restart it to register callbacks properly
     new (&server) Modbus::Server(mbt, dynamicStore);
@@ -3608,10 +3617,10 @@ void test_multi_interface_server_reqmutex_maxtimeout() {
         Modbus::Logger::logln("[MASTER] Initializing shared multi-interface components");
 
         // Initialize TEST1 HAL + Interface pairs (TCP + RTU)
-        test1ServerTcpHal.begin();
-        test1ClientTcpHal.begin();
-        multiInterfaceServerRtuHal.begin();
-        multiInterfaceClientRtuHal.begin();
+        TEST_ASSERT_TRUE(test1ServerTcpHal.begin());
+        TEST_ASSERT_TRUE(test1ClientTcpHal.begin());
+        TEST_ASSERT_EQUAL(ESP_OK, multiInterfaceServerRtuHal.begin());
+        TEST_ASSERT_EQUAL(ESP_OK, multiInterfaceClientRtuHal.begin());
 
         auto test1TcpServerRes = test1ServerTcp.begin();
         auto test1TcpClientRes = test1ClientTcp.begin();
@@ -3718,8 +3727,8 @@ void test_multi_interface_server_reqmutex_nolock() {
 
     // === SLAVE TEST: Initialize TEST2 specific components ===
     // Initialize TEST2 HAL + Interface pairs (separate TCP, shared RTU)
-    test2ServerTcpHal.begin();
-    test2ClientTcpHal.begin();
+    TEST_ASSERT_TRUE(test2ServerTcpHal.begin());
+    TEST_ASSERT_TRUE(test2ClientTcpHal.begin());
     // RTU already initialized by master test
 
     auto test2TcpServerRes = test2ServerTcp.begin();
@@ -3868,8 +3877,7 @@ void setup() {
     clientTargetIpStr = LOOPBACK_IP.toString(); // Initialize it here before ezm.begin() is called.
                                                 // This ensures it's valid when ezm.begin() -> _hal.beginClient() is called.
 
-    // Démarrage des HAL clients
-    halForClient.begin();
+    if (!halForClient.begin()) { Modbus::Logger::logln("TCP client HAL init failed"); return; }
 
     // EZModbus Client init
     auto ifcInitRes = ezm.begin();
@@ -3891,10 +3899,10 @@ void setup() {
 
     // Isolated SERVER on port 510 for the safety-timeout idle-tick regression
     // test (no Modbus::Server on top — the callback never responds).
-    halForSafetyServer.begin();
-    safetyServerIf.setRcvCallback(
+    if (!halForSafetyServer.begin()) return;
+    if (safetyServerIf.setRcvCallback(
         [](const Modbus::Frame& /*frame*/, uint32_t /*exchangeId*/, void* /*ctx*/) { safetyServerCbCount++; },
-        nullptr);
+        nullptr) != ModbusInterface::IInterface::SUCCESS) return;
     auto safetyIfRes = safetyServerIf.begin();
     if (safetyIfRes != ModbusInterface::IInterface::SUCCESS) {
         Modbus::Logger::logln("[setup] Safety-timeout isolated SERVER interface init failed");

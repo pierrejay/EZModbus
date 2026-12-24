@@ -593,8 +593,8 @@ void tcp_fifo_filters_tid_socket_connection_and_unit() {
     auto read = request(10);
     read.slaveId = 255;
     TEST_ASSERT_TRUE(a.sendRequest(read, Capture::record, &first) == Result::ERR_NOT_INITIALIZED);
-    a.begin();
-    b.begin();
+    TEST_ASSERT_EQUAL(Client::SUCCESS, a.begin());
+    TEST_ASSERT_EQUAL(Client::SUCCESS, b.begin());
     auto& task = *hal.task;
     task._lastOutgoingTid = 65534;
     TEST_ASSERT_TRUE(a.sendRequest(read, Capture::record, &first) == Result::SUCCESS);
@@ -635,8 +635,8 @@ void tcp_late_reply_after_timeout_cannot_complete_successor() {
     TEST_ASSERT_EQUAL(Client::SUCCESS, a.begin());
     TEST_ASSERT_EQUAL(Client::SUCCESS, b.begin());
     Capture first, second;
-    a.sendRequest(request(10), Capture::record, &first);
-    b.sendRequest(request(20), Capture::record, &second);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, a.sendRequest(request(10), Capture::record, &first));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, b.sendRequest(request(20), Capture::record, &second));
     task.run();
     testTicks = 29;
     TEST_ASSERT_EQUAL(1, task.run());
@@ -700,10 +700,10 @@ void tcp_failed_connection_and_stale_send_release_fifo_without_retry() {
     Capture first, second, zero;
     Frame write = request(7);
     write.fc = WRITE_REGISTER;
-    a.sendRequest(write, Capture::record, &first);
-    b.sendRequest(write, Capture::record, &second);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, a.sendRequest(write, Capture::record, &first));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, b.sendRequest(write, Capture::record, &second));
     write.slaveId = 0;
-    c.sendRequest(write, Capture::record, &zero);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, c.sendRequest(write, Capture::record, &zero));
     hal.connected = false;
     task.run();
     TEST_ASSERT_TRUE(first.result == Result::ERR_TX_FAILED);
@@ -730,13 +730,13 @@ void tcp_disconnect_after_write_frees_fifo_without_replay() {
     ModbusHAL::TCP hal;
     ModbusInterface::TCP bus(hal, CLIENT, 30000);
     Client a(bus), b(bus);
-    a.begin();
-    b.begin();
+    TEST_ASSERT_EQUAL(Client::SUCCESS, a.begin());
+    TEST_ASSERT_EQUAL(Client::SUCCESS, b.begin());
     Capture first, second;
     Frame write = request(10);
     write.fc = WRITE_REGISTER;
-    a.sendRequest(write, Capture::record, &first);
-    b.sendRequest(request(20), Capture::record, &second);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, a.sendRequest(write, Capture::record, &first));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, b.sendRequest(request(20), Capture::record, &second));
     bus.run();
     TEST_ASSERT_EQUAL(1, hal.sent.size());
     ++hal.connection;  // Same descriptor, old connection is gone.
@@ -769,7 +769,7 @@ void tcp_callback_resubmits_then_blocking_caller_collects_reply() {
         s.nested = s.client.sendRequest(request(2), ignored);
         s.accepted = s.client.sendRequest(request(3), Capture::record, &s.successor);
     };
-    client.sendRequest(request(1), cb, &state);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.sendRequest(request(1), cb, &state));
     task.run();
     task.reply(response(), 1, 41);
     TEST_ASSERT_TRUE(state.nested == Result::ERR_BUSY);

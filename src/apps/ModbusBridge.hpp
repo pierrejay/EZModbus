@@ -28,7 +28,7 @@ public:
         }
     }
 
-    Result begin() {
+    [[nodiscard]] Result begin() {
         if (ready) return SUCCESS;
         if (server.getRole() != SERVER || master.getRole() != MASTER) return ERR_INIT_FAILED;
 
@@ -101,8 +101,10 @@ private:
     static void completed(Exchange::Result result, const Frame* reply, void* ctx) {
         auto& slot = *static_cast<Relay*>(ctx);
         if (!slot.upstream.valid() || broadcast(*slot.server, slot.frame.slaveId)) return;
-        if (reply) slot.server->sendFrame(*reply, slot.upstream.id);
-        else if (result != Exchange::CANCELLED) {
+        if (reply) {
+            if (slot.server->sendFrame(*reply, slot.upstream.id) != Interface::SUCCESS)
+                Debug::LOG_MSG("Failed to queue Bridge response");
+        } else if (result != Exchange::CANCELLED) {
             const bool pathError = result == Exchange::ERR_TX_FAILED || result == Exchange::ERR_INVALID_FRAME;
             reject(*slot.server, slot.frame, slot.upstream,
                    pathError ? GATEWAY_PATH_UNAVAILABLE : GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND);
@@ -117,7 +119,8 @@ private:
         error.slaveId = request.slaveId;
         error.fc = request.fc;
         error.exceptionCode = code;
-        server.sendFrame(error, token.id);
+        if (server.sendFrame(error, token.id) != Interface::SUCCESS)
+            Debug::LOG_MSG("Failed to queue Bridge exception");
     }
 };
 

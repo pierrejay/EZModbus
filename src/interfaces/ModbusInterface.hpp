@@ -123,15 +123,15 @@ namespace ModbusInterface {
         /* @brief Initialize the interface
          * @return The result of the operation
          */
-        virtual Result begin() = 0;
+        [[nodiscard]] virtual Result begin() = 0;
 
         // SUCCESS queues the encoded reply. Errors queue nothing. An invalid
         // reply ends the TCP transaction. The caller may reuse frame on return.
-        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
+        [[nodiscard]] virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
 
         // Initiators share one queue and take turns. The caller owns the Exchange until close()
         // returns and must keep this interface alive throughout that interval.
-        Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
+        [[nodiscard]] Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
                                         Modbus::Exchange::ResponseCallback cb = nullptr,
                                         void* ctx = nullptr, Modbus::RequestToken upstream = {}) {
             using E = Modbus::Exchange;
@@ -146,7 +146,7 @@ namespace ModbusInterface {
 
         bool onInterfaceTask() { return xTaskGetCurrentTaskHandle() == getRxTxTaskHandle(); }
         virtual TaskHandle_t getRxTxTaskHandle() { return nullptr; }
-        Modbus::Exchange::Result wait(Modbus::Exchange& slot, TickType_t ticks, Modbus::Frame& out) {
+        [[nodiscard]] Modbus::Exchange::Result wait(Modbus::Exchange& slot, TickType_t ticks, Modbus::Frame& out) {
             return _exchanges.wait(slot, ticks, out);
         }
         template<class Slot>
@@ -177,13 +177,13 @@ namespace ModbusInterface {
          * @param callback The callback to call when a message is received
          * @return The result of the operation
          */
-        Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr) {
+        [[nodiscard]] Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr) {
             return addCallback(fn, ctx, false);
         }
 
         // TCP accepts every Unit ID. Only one application may produce replies,
         // while passive receive callbacks can still observe the same requests.
-        Result setResponder(RcvCallbackFn fn, void* ctx) {
+        [[nodiscard]] Result setResponder(RcvCallbackFn fn, void* ctx) {
             return addCallback(fn, ctx, checkCatchAllSlaveIds());
         }
 

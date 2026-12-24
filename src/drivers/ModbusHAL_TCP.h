@@ -79,20 +79,20 @@ public:
     TCP& operator=(const TCP&) = delete;
 
     // Setup methods
-    bool begin();
-    bool beginServer(uint16_t port, uint32_t ip = INADDR_ANY);
-    bool beginClient(const char* serverIP, uint16_t port);
+    [[nodiscard]] bool begin();
+    [[nodiscard]] bool beginServer(uint16_t port, uint32_t ip = INADDR_ANY);
+    [[nodiscard]] bool beginClient(const char* serverIP, uint16_t port);
     void stop();
 
     // Main API
     // Connection IDs (non-zero) tell apart two successive connections reusing the same socket number:
     // pass the ID of the connection an operation is meant for, 0 to skip the check
     // (client mode: a send bound to a connection fails instead of reconnecting)
-    bool sendMsg(const uint8_t* payload, const size_t len, const int destSocket = -1, int* actualSocket = nullptr,
+    [[nodiscard]] bool sendMsg(const uint8_t* payload, const size_t len, const int destSocket = -1, int* actualSocket = nullptr,
                  uint32_t connId = 0, uint32_t* actualConnId = nullptr);
-    size_t readSocketData(int socketNum, uint8_t* dst, size_t maxLen, uint32_t connId = 0, uint32_t* actualConnId = nullptr);
+    [[nodiscard]] size_t readSocketData(int socketNum, uint8_t* dst, size_t maxLen, uint32_t connId = 0, uint32_t* actualConnId = nullptr);
     void closeConnection(int socketNum, uint32_t connId);
-    bool ensureClientConnected(uint32_t* connId = nullptr);
+    [[nodiscard]] bool ensureClientConnected(uint32_t* connId = nullptr);
 
     // Monitoring
     size_t getActiveSocketCount();

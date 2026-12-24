@@ -163,6 +163,9 @@ for target in "${TARGETS[@]}"; do
     cp -a "$src/." "$dst/"
     rm -f "$dst/.DS_Store"
 
+    # Check the examples without changing compiler flags for library consumers.
+    printf '\n%s\n' 'target_compile_options(${COMPONENT_LIB} PRIVATE -Werror=unused-result)' >> "$dst/main/CMakeLists.txt"
+
     # Inject local library as an overriding project component.
     mkdir -p "$dst/components"
     ln -sfn "$REPO_ROOT" "$dst/components/ezmodbus"

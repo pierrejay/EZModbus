@@ -781,8 +781,7 @@ static StackType_t waitingRequestStack[4096], slaveIdSetterStack[4096];
 
 static void slaveIdSetterTask(void* arg) {
     auto* setter = static_cast<SlaveIdSetter*>(arg);
-    setter->server->setSlaveId(2);
-    setter->done = true;
+    setter->done = setter->server->setSlaveId(2);
     vTaskDelete(nullptr);
 }
 
@@ -909,7 +908,8 @@ void test_bridge_begin_registers_once() {
     static DummyMaster masterSide;
     static uint8_t fillers[ModbusInterface::IInterface::MAX_RCV_CALLBACKS];
     for (auto& filler : fillers) {
-        slaveSide.setRcvCallback([](const Modbus::Frame&, uint32_t, void*) {}, &filler);
+        TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS,
+            slaveSide.setRcvCallback([](const Modbus::Frame&, uint32_t, void*) {}, &filler));
     }
     alignas(Modbus::Bridge) static uint8_t storage[sizeof(Modbus::Bridge)];
     auto* bridge = new (storage) Modbus::Bridge(masterSide, slaveSide);
@@ -1091,7 +1091,7 @@ void setup() {
     Modbus::Logger::logln("[setup] ModbusTestServer UART HAL initialized");
     
     // EZModbus init
-    ezm1.setSilenceTimeMs(10);
+    if (ezm1.setSilenceTimeMs(10) != ModbusInterface::IInterface::SUCCESS) return;
 
     // Initialize ModbusTestServer TCP server
     // WiFi.setSleep(WIFI_PS_NONE);
@@ -1103,7 +1103,7 @@ void setup() {
 
     vTaskDelay(pdMS_TO_TICKS(1000));
 
-    tcpServer.begin();
+    if (!tcpServer.begin()) return;
 
     auto bridgeInitRes = bridge.begin();
     if (bridgeInitRes != Modbus::Bridge::SUCCESS) {

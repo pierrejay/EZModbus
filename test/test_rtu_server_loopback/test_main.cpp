@@ -125,7 +125,7 @@ void flushSerialBuffer(HardwareSerial& port) {
 void setUp() {
     // Clear both RX buffers before each test
     vTaskDelay(pdMS_TO_TICKS(10));
-    ezm_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.flush_input());
     flushSerialBuffer(EZM_SERIAL);
     vTaskDelay(pdMS_TO_TICKS(10));
 }
@@ -318,7 +318,7 @@ void test_runtime_set_slave_id() {
     TEST_ASSERT_EQUAL_MESSAGE(0xBEEF, val, "Read at original SlaveID=1 should succeed");
 
     // 2) Change Slave ID to 42
-    server.setSlaveId(42);
+    TEST_ASSERT_TRUE(server.setSlaveId(42));
     TEST_ASSERT_EQUAL(42, server.getSlaveId());
     vTaskDelay(pdMS_TO_TICKS(50)); // Let the bus settle
 
@@ -333,7 +333,7 @@ void test_runtime_set_slave_id() {
     TEST_ASSERT_EQUAL_MESSAGE(0xBEEF, val, "Read at new SlaveID=42 should succeed");
 
     // 5) Restore original Slave ID for subsequent tests
-    server.setSlaveId(1);
+    TEST_ASSERT_TRUE(server.setSlaveId(1));
     TEST_ASSERT_EQUAL(1, server.getSlaveId());
 }
 

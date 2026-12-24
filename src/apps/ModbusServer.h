@@ -96,7 +96,7 @@ public:
     [[nodiscard]] Result begin();
     uint8_t getSlaveId() const { return slaveId.load(); }
     // Waits for current handlers. Never call from a handler on this server.
-    bool setSlaveId(uint32_t id);
+    [[nodiscard]] bool setSlaveId(uint32_t id);
 
 private:
     bool acceptsId(uint8_t id) const;

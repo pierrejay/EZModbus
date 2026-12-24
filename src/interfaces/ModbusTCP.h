@@ -95,8 +95,8 @@ public:
     explicit TCP(ModbusHAL::TCP& hal, Modbus::Role role, uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
     virtual ~TCP();
 
-    Result begin() override;
-    Result sendFrame(const Modbus::Frame &frame, uint32_t exchangeId) override;
+    [[nodiscard]] Result begin() override;
+    [[nodiscard]] Result sendFrame(const Modbus::Frame &frame, uint32_t exchangeId) override;
     bool isExchangeOpen(uint32_t exchangeId) override;
     // From a server RX callback only. The HAL must outlive the returned token.
     Modbus::RequestToken watchExchange(uint32_t exchangeId) override;

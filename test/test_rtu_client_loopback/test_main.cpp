@@ -202,8 +202,8 @@ void ModbusTestServerTask(void* pvParameters) {
 void setUp() {
     // Clear both RX buffers before each test
     vTaskDelay(pdMS_TO_TICKS(10));
-    ezm_uart.flush_input();
-    mbt_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.flush_input());
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.flush_input());
     vTaskDelay(pdMS_TO_TICKS(10));
 
     // Reset ModbusTestServer registers
@@ -1065,7 +1065,7 @@ void test_request_timeout() {
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_TIMEOUT, answer);
     
     // Reactivate the client's RX task
-    mbt_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.flush_input());
     vTaskResume(serverRxTaskHandle);
     vTaskDelay(pdMS_TO_TICKS(100)); // Allow client's RX task to run
     
@@ -1110,7 +1110,7 @@ void test_request_timeout() {
 
 
     // Reactivate the client's RX task
-    mbt_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.flush_input());
     vTaskResume(serverRxTaskHandle);
     vTaskDelay(pdMS_TO_TICKS(100));
     
@@ -1661,7 +1661,7 @@ void test_callback_timeout() {
     vSemaphoreDelete(gNoCtxSem);
 
     // Resume server task
-    mbt_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.flush_input());
     vTaskResume(serverRxTask);
     vTaskDelay(pdMS_TO_TICKS(100));
 }
@@ -1932,8 +1932,8 @@ void test_runtime_uart_reconfig() {
     vTaskDelay(pdMS_TO_TICKS(50)); // Let hardware settle
 
     // Flush stale data from both sides
-    ezm_uart.flush_input();
-    mbt_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.flush_input());
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.flush_input());
     vTaskDelay(pdMS_TO_TICKS(20));
 
     // 3) Read again -> should succeed at new config
@@ -1960,8 +1960,8 @@ void test_runtime_uart_reconfig() {
     TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setBaudrate(origBaud));
     TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setConfig(origConfig));
     vTaskDelay(pdMS_TO_TICKS(50));
-    ezm_uart.flush_input();
-    mbt_uart.flush_input();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.flush_input());
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.flush_input());
     vTaskDelay(pdMS_TO_TICKS(20));
 
     // 5) Verify restored config works
@@ -2021,11 +2021,11 @@ void test_destroy_while_transmitting() {
     const UBaseType_t afterDestroy = uxTaskGetNumberOfTasks();
     vTaskDelay(pdMS_TO_TICKS(500)); // Before the fix, let the still-running task end before reusing the object
 
-    ezm_uart.setBaudrate(origBaud);
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(origBaud));
     new (&ezm) ModbusInterface::RTU(ezm_uart, Modbus::MASTER);
     const auto beginRes = ezm.begin();
     new (&client) Modbus::Client(ezm);
-    client.begin();
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, client.begin());
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Exchange::SUCCESS, sendRes, "cannot start the transmission");
@@ -2042,6 +2042,7 @@ void test_destroy_while_transmitting() {
 // there is nothing to detach: every re-creation must succeed.
 static constexpr int RECREATE_STRESS_CYCLES = 20;
 static volatile bool rxStressRunning = false;
+static std::atomic<bool> rxStressSent{false};
 static StaticTask_t rxStressTaskTcb;
 static StackType_t rxStressTaskStack[2048];
 
@@ -2049,7 +2050,7 @@ static StackType_t rxStressTaskStack[2048];
 static void rxStressSenderTask(void*) {
     const uint8_t garbage[8] = { 0x55, 0xAA, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 };
     while (rxStressRunning) {
-        mbt_uart.write(garbage, sizeof(garbage));
+        if (mbt_uart.write(garbage, sizeof(garbage)) == sizeof(garbage)) rxStressSent = true;
         vTaskDelay(pdMS_TO_TICKS(2));
     }
     rxStressRunning = true; // Ack: the task no longer uses the UART
@@ -2085,9 +2086,10 @@ void test_recreate_under_rx_traffic() {
     while (!rxStressRunning && millis() - t0 < 500) vTaskDelay(pdMS_TO_TICKS(5));
     vTaskDelete(sender);
     new (&client) Modbus::Client(ezm);
-    client.begin();
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, client.begin());
 
     TEST_ASSERT_START();
+    TEST_ASSERT_TRUE(rxStressSent.load());
     TEST_ASSERT_EQUAL_MESSAGE(-1, failedCycle, "interface begin() failed after a re-creation under RX traffic");
     TEST_ASSERT_EQUAL_MESSAGE(baseline, uxTaskGetNumberOfTasks(), "unexpected task count after the stress test");
 

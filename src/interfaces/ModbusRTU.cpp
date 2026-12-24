@@ -56,7 +56,10 @@ RTU::Result RTU::begin() {
 
     // Flush the buffers prior to starting the task
     _rxBuffer.clear();
-    _uartHAL.flush_input();
+    if (_uartHAL.flush_input() != ESP_OK) {
+        beginCleanup();
+        return Error(ERR_INIT_FAILED, "failed to flush UART input");
+    }
 
     // Configure the first RX frame before the task can start processing traffic.
     if (_uartHAL.setTimeoutMicroseconds(_silenceOverrideUs.load()) != ESP_OK) {
@@ -244,7 +247,7 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
                 // still in the UART driver (they'd be read as the start of the next frame)
                 if (event.size > _rxBuffer.free_space()) {
                     _rxBuffer.clear();
-                    _uartHAL.flush_input();
+                    if (_uartHAL.flush_input() != ESP_OK) return Error(ERR_RX_FAILED, "UART flush failed");
                     return Error(ERR_RX_FAILED, "RX frame too long, flushing RX & UART buffers");
                 }
 
@@ -267,7 +270,7 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
                 // If read returned <0, it indicates an UART error, we flush everything
                 if (bytesActuallyRead < 0) {
                     _rxBuffer.clear();
-                    _uartHAL.flush_input();
+                    if (_uartHAL.flush_input() != ESP_OK) return Error(ERR_RX_FAILED, "UART flush failed");
                     return Error(ERR_RX_FAILED, "UART RX error from HAL, flushing RX & UART buffers");
                 }
 
@@ -291,7 +294,7 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
         case UART_BUFFER_FULL: 
             // HW buffer full (Modbus peer is probably flooding us), we flush everything
             _rxBuffer.clear();
-            _uartHAL.flush_input(); 
+            if (_uartHAL.flush_input() != ESP_OK) return Error(ERR_RX_FAILED, "UART flush failed");
             return Error(ERR_RX_FAILED, "UART overflow/full, flushing RX & UART buffers");
         case UART_FRAME_ERR:
         case UART_PARITY_ERR:

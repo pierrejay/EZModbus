@@ -103,12 +103,12 @@ public:
     Client(ModbusInterface::IInterface& interface, uint32_t timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS);
     ~Client();
 
-    Result begin();
+    [[nodiscard]] Result begin();
     // A wait timeout detaches the caller. A committed write may still execute.
-    Result sendRequest(const Frame& request, Frame& response);
+    [[nodiscard]] Result sendRequest(const Frame& request, Frame& response);
     // SUCCESS means accepted. The callback runs on the interface task, possibly
     // before return. Copy the borrowed reply before leaving the callback.
-    Result sendRequest(const Frame& request, ResponseCallback cb, void* userCtx = nullptr);
+    [[nodiscard]] Result sendRequest(const Frame& request, ResponseCallback cb, void* userCtx = nullptr);
 
     // ===================================================================================
     // CONVENIENCE HELPER METHODS
@@ -180,7 +180,7 @@ Client::Result Client::read(Id slaveId, Modbus::RegisterType regType, uint16_t s
     if (bits) {
         for (uint16_t i = 0; i < qty; ++i) dst[i] = frame.getCoil(i);
     } else if constexpr (std::is_same_v<T, uint16_t>) {
-        frame.getRegisters(dst, qty);
+        if (frame.getRegisters(dst, qty) != qty) return Error(ERR_INVALID_RESPONSE);
     }
     return SUCCESS;
 }

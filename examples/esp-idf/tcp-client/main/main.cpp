@@ -235,7 +235,7 @@ static void readSetpoints_Sync(ModbusClient& client)
 
     // Check if the request was successful
     if (result != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Failed to start setpoint read: %s", ModbusClient::toString(result));
+        ESP_LOGE(TAG_TASK, "Failed to read setpoints: %s", ModbusClient::toString(result));
         return;
     }
 
@@ -278,6 +278,7 @@ static void readAlarms_Async(ModbusClient& client)
     };
 
     // Copy or consume the reply before returning from the interface task.
+    // For production, move console output to an application task.
     auto result = client.sendRequest(request, [](ModbusClient::Result status,
                                                  const Modbus::Frame* response, void*) {
         if (!response) {
@@ -332,5 +333,5 @@ static void writeSetpoints_Callback(ModbusClient& client)
     }
 
     // Fire & forget: no need to wait for the request to complete!
-    // The callback will handle everything in the background
+    // The callback can run before sendRequest returns.
 }

@@ -6,7 +6,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = [
-    os.environ.get("CXX", "c++"), "-std=c++17", "-Werror=narrowing",
+    os.environ.get("CXX", "c++"), "-std=c++17", "-Werror=narrowing", "-Werror=unused-result",
     "-DNATIVE_TEST", "-include", "test/test_codec/mock/ModbusDebug.h",
     "-Itest/test_exchange/mock", "-Isrc", "-fsyntax-only", "-x", "c++", "-",
 ]
@@ -30,6 +30,11 @@ void probe(Client& client) {{ {statement} }}
 
 
 if __name__ == "__main__":
+    for call in ("client.begin()", "client.sendRequest(f, f)", "f.setUint16(1, 0)"):
+        check(f"Frame f; (void){call};")
+        check(f"Frame f; {call};", "nodiscard")
+    print("Ignored result checks passed")
+
     for method in ("read", "write"):
         for t in ("uint16_t", "bool", "int8_t", "uint8_t", "int16_t", "int32_t", "uint32_t", "float", "double"):
             error = None if t in ("uint16_t", "bool") else f"Client::{method} requires"

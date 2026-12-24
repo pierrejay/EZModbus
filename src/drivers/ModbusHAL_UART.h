@@ -163,23 +163,23 @@ public:
 // PUBLIC METHODS
 // ===================================================================================
 
-    esp_err_t begin(QueueHandle_t* out_event_queue = nullptr, int intr_alloc_flags = 0);
+    [[nodiscard]] esp_err_t begin(QueueHandle_t* out_event_queue = nullptr, int intr_alloc_flags = 0);
     void end();
 
     // Read/write methods
-    int read(uint8_t* buf_ptr, size_t max_len_to_read, TickType_t ticks_to_wait = pdMS_TO_TICKS(READ_TIMEOUT_MS));
-    size_t write(const uint8_t* buf, size_t size); 
+    [[nodiscard]] int read(uint8_t* buf_ptr, size_t max_len_to_read, TickType_t ticks_to_wait = pdMS_TO_TICKS(READ_TIMEOUT_MS));
+    [[nodiscard]] size_t write(const uint8_t* buf, size_t size);
     int available() const;
-    esp_err_t flush_input();
+    [[nodiscard]] esp_err_t flush_input();
 
     // UART config methods
     uint32_t getBaudrate() const { Lock guard(_driver_mutex); return _current_hw_config.baud_rate; }
-    esp_err_t setBaudrate(uint32_t baud_rate);
+    [[nodiscard]] esp_err_t setBaudrate(uint32_t baud_rate);
     uint32_t getConfig() const { Lock guard(_driver_mutex); return makeConfig(_current_hw_config.data_bits, _current_hw_config.parity, _current_hw_config.stop_bits); }
-    esp_err_t setConfig(uint32_t config_flags);
-    esp_err_t setParity(uart_parity_t parity);
-    esp_err_t setStopBits(uart_stop_bits_t stop_bits);
-    esp_err_t setDataBits(uart_word_length_t data_bits);
+    [[nodiscard]] esp_err_t setConfig(uint32_t config_flags);
+    [[nodiscard]] esp_err_t setParity(uart_parity_t parity);
+    [[nodiscard]] esp_err_t setStopBits(uart_stop_bits_t stop_bits);
+    [[nodiscard]] esp_err_t setDataBits(uart_word_length_t data_bits);
 
     // Helper to build config flags from individual parameters
     static constexpr uint32_t makeConfig(uart_word_length_t data, uart_parity_t parity, uart_stop_bits_t stop) {
@@ -189,16 +189,16 @@ public:
     QueueHandle_t getRegisteredEventQueue() const { return _internal_event_queue_handle; } // Renommé pour clarté
 
     // Configure UART to support RS485 features
-    esp_err_t waitTxComplete(TickType_t timeout_ticks = pdMS_TO_TICKS(WRITE_TIMEOUT_MS)) const;
-    esp_err_t setRS485Mode(bool enable);
+    [[nodiscard]] esp_err_t waitTxComplete(TickType_t timeout_ticks = pdMS_TO_TICKS(WRITE_TIMEOUT_MS)) const;
+    [[nodiscard]] esp_err_t setRS485Mode(bool enable);
 
     // True when the DE pin is toggled by software (LP-UART)
     bool isSoftDE() const { Lock guard(_driver_mutex); return _soft_de; }
 
-    esp_err_t getBufferedDataLen(size_t* size) const;
-    esp_err_t setTimeoutThreshold(uint8_t timeout_threshold);
+    [[nodiscard]] esp_err_t getBufferedDataLen(size_t* size) const;
+    [[nodiscard]] esp_err_t setTimeoutThreshold(uint8_t timeout_threshold);
     // Zero selects automatic RTU timing. A positive duration survives baud changes.
-    esp_err_t setTimeoutMicroseconds(uint64_t timeout_us);
+    [[nodiscard]] esp_err_t setTimeoutMicroseconds(uint64_t timeout_us);
 
     // Max time the RX driver can stay silent (no event) while a frame is still arriving,
     // from HW FIFO depth + idle-timeout window. Used by the RTU as a backstop when no HW

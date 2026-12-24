@@ -387,12 +387,12 @@ static void testGatewayTimeout() {
     CHECK_OK(res, exc, "after bridge timeout");
     CHECK(v == 1002, "after bridge timeout: got %u", v);
 
-    server.setSlaveId(2);
+    CHECK(server.setSlaveId(2), "set slave ID to %u", unsigned(2));
     res = tcpGw.read(SLAVE_ID, Modbus::INPUT_REGISTER, 2, 1, &v, &exc);
     CHECK_EXC(res, exc, Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND, "old slave ID");
     res = tcpGw.read(2, Modbus::INPUT_REGISTER, 2, 1, &v, &exc);
     CHECK_OK(res, exc, "new slave ID");
-    server.setSlaveId(SLAVE_ID);
+    CHECK(server.setSlaveId(SLAVE_ID), "set slave ID to %u", unsigned(SLAVE_ID));
 }
 
 // Both clients hammer the server at once (one per interface)

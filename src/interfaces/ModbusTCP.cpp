@@ -318,9 +318,10 @@ TCP::Result TCP::handleDecodedFrame(Modbus::Frame& frame, int socketNum, uint32_
                                                       frame.fc,
                                                       Modbus::SLAVE_DEVICE_BUSY,
                                                       respBuf)) {
-                    _tcpHAL.sendMsg(respBuf.data(), respBuf.size(), socketNum, nullptr, connId);
+                    if (!_tcpHAL.sendMsg(respBuf.data(), respBuf.size(), socketNum, nullptr, connId))
+                        return Error(ERR_SEND_FAILED, "failed to send busy exception");
+                    Modbus::Debug::LOG_MSG("Sent Slave Device Busy exception");
                 }
-                Modbus::Debug::LOG_MSG("Server busy – replied with Slave Device Busy exception");
             }
 
             // We only signal the busy state to the caller of this function
