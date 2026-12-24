@@ -94,4 +94,4 @@ The TCP server safety timeout includes time in the queue and connection setup. O
 
 A disconnect or expired upstream TCP transaction revokes a queued unicast. The interface checks again after a downstream TCP reconnect. Once committed, a write may execute even if the upstream peer has gone away. RTU has no disconnect signal or transaction ID. Allow enough time for the complete operation before issuing another request.
 
-Destroy the Bridge on an application task before either interface.
+Destroy the Bridge on an application task before either interface. If the Bridge is destroyed with a request pending, or the TCP server receives a request without a responder, that request can remain unanswered. Further requests on the same connection receive `SLAVE_DEVICE_BUSY` until the transaction expires (five seconds by default).

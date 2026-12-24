@@ -17,7 +17,7 @@ Already using EZModbus? See the [upgrade guide](10-getting-started/103-migration
 - Client, Server & Bridge components included, compatible with both protocols
 - Easy coupling of components to suit any Modbus application needs
 - Multiple Clients can share an interface. Server handlers run serially on the interface tasks.
-- 100% static allocation by default
+- Fixed-size request queues and frame buffers. See [memory requirements](40-additional-resources/402-memory-and-system-resources.md) for heap usage.
 - Server allows safe advertising of data encoded on several registers (e.g. IEEE 754 floats)
 - Comprehensive Unity test suite running on real hardware
 

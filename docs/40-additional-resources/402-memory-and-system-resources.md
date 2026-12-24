@@ -4,7 +4,10 @@
 
 ### Static storage and driver allocations
 
-EZModbus uses static storage for its own tasks, queues and semaphores by default. Each installed UART also needs a 512-byte RX ring, a 512-byte TX ring, an event queue and driver bookkeeping. ESP-IDF allocates these separately at `begin()`. The HAL object sizes below exclude these allocations.
+The RTU and TCP interfaces store their task stacks, request queues and synchronization objects inline. The object sizes below exclude these startup allocations on the heap.
+
+- Each TCP interface creates a FreeRTOS queue set at `begin()` to wait for socket and application events. The network stack also needs memory for sockets and buffers.
+- ESP-IDF allocates a 512-byte RX ring, a 512-byte TX ring, an event queue and driver bookkeeping for each UART at `begin()`.
 
 The optional Logger allocates its queue and task on the heap. Allow for 16 messages of up to 256 bytes each and a 4096-byte stack by default, plus FreeRTOS overhead.
 

@@ -49,7 +49,10 @@ A TCP server interface accepts one responder, either a Server or a Bridge.
 
 **Multiple writes stop at the first handler error.** Earlier writes remain applied. See the [complete Server example](../30-how-to-guides/301-modbus-server-slave.md).
 
-## UART
+## UART and TCP startup
+
+- With `HardwareSerial`, use Arduino formats such as `SERIAL_8N1`. Unsupported formats now make `begin()` return `ESP_ERR_INVALID_ARG`. Keep `ModbusHAL::UART::CONFIG_8N1` for the port-number constructor and `setConfig()`.
+- TCP client startup now rejects hostnames, `0.0.0.0`, port zero and ambiguous IPv4 strings. Use four decimal octets without leading zeros, such as `192.168.1.10`.
 
 Live changes preserve automatic or manual RTU silence. Keep using the individual UART setters or `setConfig()` between transactions. The unused UART pattern detection methods were removed. See [runtime configuration](../20-core-concepts/205-hal-wrappers.md).
 
@@ -79,7 +82,10 @@ With `Client(bus, 500)`, a silent device can still occupy the bus for 1000 ms. T
 The Client timeout only applies to blocking calls. Keep the [callback context](../30-how-to-guides/300-modbus-client-master.md#important-note-about-variable-lifetime) alive until the callback finishes or the Client destructor returns. Check the device state before retrying a timed-out write.
 
 !!! note "Custom interfaces only"
-    The unused `ModbusHAL::TCP::TCPMsg` type was removed and RX queue storage is private.
-    Pass the received `exchangeId` through to the reply. Remove the `isReady()` override. Replace `claimExchange()`, `release()` and `abortCurrentTransaction()` with the shared Exchange queue. `_catchAllSlaveIds` now applies only to server requests.
-    An unencodable response now returns `ERR_INVALID_FRAME` and queues nothing. To send an exception, construct a valid response Frame with `exceptionCode` set. The RTU `buildException` helper and `EXCEPTION_FRAME_SIZE` were removed.
-    Implement `sendFrame(response, exchangeId)` without a TX callback or context. Remove `waitTxCallbackDone()`. Client callbacks are unchanged. See the [transport changes](../30-how-to-guides/399-api-reference.md#common-interface-api).
+    - Replace `claimExchange()`, `release()` and `abortCurrentTransaction()` with the shared Exchange queue. Remove the `isReady()` override.
+    - Call `_exchanges.transmitted(sent, now, _extendedSlaveIds)`. Set `_extendedSlaveIds = true` for both TCP roles. `_catchAllSlaveIds` controls server filtering and responder registration.
+    - Pass the received ID to `sendFrame(response, exchangeId)`. Remove the TX callback, its context and `waitTxCallbackDone()`. Client callbacks are unchanged.
+    - An unencodable response returns `ERR_INVALID_FRAME` and queues nothing. To send an exception, construct a valid response Frame with `exceptionCode` set.
+    - The RTU `buildException` helper, RTU `EXCEPTION_FRAME_SIZE` and `ModbusHAL::TCP::TCPMsg` were removed. RX queue storage is private.
+
+    See the [interface contract](../30-how-to-guides/399-api-reference.md#common-interface-api).

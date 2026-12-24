@@ -106,7 +106,7 @@ The Server checks the whole range and permissions first. Cutting through a Word 
 
 Handlers run in increasing address order. **The first exception stops the request.** Earlier writes remain applied. A failing handler may itself have side effects. The reply contains the exception code without a failure index. Read back the state before deciding whether to retry. Never rely on `isLast()` for cleanup.
 
-An unsupported function returns `ILLEGAL_FUNCTION`. A malformed quantity, byte count or coil value returns `ILLEGAL_DATA_VALUE`. Communication errors such as a bad RTU CRC are dropped. An unencodable reply triggers `SLAVE_DEVICE_FAILURE` when the transport can send an exception.
+An unsupported function returns `ILLEGAL_FUNCTION`. A malformed quantity, byte count or coil value returns `ILLEGAL_DATA_VALUE`. Communication errors such as a bad RTU CRC are dropped.
 
 ## Multi-interface setup
 
@@ -124,6 +124,6 @@ Standard RTU accepts IDs 1–247. Configuring the Server with zero matches every
 
 ## Unit ID for Modbus TCP
 
-A TCP Server accepts and echoes every Unit ID, including zero. A second Server or Bridge cannot claim the same TCP server interface. Passive receive callbacks can still observe frames. A Bridge forwarding a Unit ID zero write to RTU sends a silent broadcast.
+A TCP Server accepts and echoes every Unit ID, including zero. A second Server or Bridge cannot claim the same TCP server interface. Passive receive callbacks can still observe frames. A [TCP → RTU Bridge](302-modbus-bridge.md#bridge-configuration) rejects Unit ID zero with `GATEWAY_PATH_UNAVAILABLE` (0x0A). Nothing goes onto the serial bus.
 
 Several TCP connections can use one Server. A second pending request on the same connection receives `SLAVE_DEVICE_BUSY`. See [coupling components](303-coupling-modbus-components.md) for shared interfaces.

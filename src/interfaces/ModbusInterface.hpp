@@ -125,8 +125,9 @@ namespace ModbusInterface {
          */
         [[nodiscard]] virtual Result begin() = 0;
 
-        // SUCCESS queues the encoded reply. Errors queue nothing. An invalid
-        // reply ends the TCP transaction. The caller may reuse frame on return.
+        // SUCCESS queues the encoded reply. Errors queue nothing. The caller
+        // may reuse frame on return. TCP closes the transaction on ERR_INVALID_FRAME
+        // and leaves it untouched on ERR_INVALID_MSG_TYPE.
         [[nodiscard]] virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
 
         // Initiators share one queue and take turns. The caller owns the Exchange until close()

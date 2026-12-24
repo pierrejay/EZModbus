@@ -23,8 +23,8 @@ Once initialized, the library handles all the low-level details:
     * 3.5-character silent intervals for RTU, broadcast rules, exception code semantics
     * Full coverage of all common Modbus Function Codes (0x01–0x10)
 * **Memory Approach**
-    * Zero dynamic allocation by default
-    * Dynamic allocations optional: Server can use stack or controlled (no reallocations at runtime) heap storage for Modbus registers.
+    * Request queues and frame buffers have fixed capacity. See [memory requirements](../40-additional-resources/402-memory-and-system-resources.md) for driver and TCP startup allocations.
+    * The Server borrows a fixed Word table or a WordStore built at startup.
 * **Examples & Unity test suite**
     * Native tests for the codec, Exchange and Server
     * Hardware loopback tests for interface & application layers

@@ -191,7 +191,7 @@ namespace ModbusHAL {
 
 ### TCP Socket Driver
 
-A client requires a numeric IPv4 destination other than `0.0.0.0` and a nonzero port. Initial connection can take up to five seconds by default. Startup can succeed while the peer is offline. The next request attempts to reconnect. `isClientConnected()` reports the current connection state. Always check the request result.
+A client requires a nonzero port and an IPv4 destination with four decimal octets and no leading zeros. Hostnames, abbreviated addresses and `0.0.0.0` are rejected. Initial connection can take up to five seconds by default. Startup can succeed while the peer is offline. The next request attempts to reconnect. `isClientConnected()` reports the current connection state. Always check the request result.
 
 ```cpp
 namespace ModbusHAL {
@@ -228,13 +228,23 @@ namespace ModbusHAL {
 
 A server callback receives a borrowed Frame and its `exchangeId`. Pass the same ID back with the reply. A TCP interface supports one responder and passive observers. The limit is five registrations in total. `removeRcvCallbacks(ctx)` waits for dispatch to finish and removes **all** matches, including every null context if passed `nullptr`. Never call it from a callback on that interface.
 
-`sendFrame(response, exchangeId)` encodes the response before returning. The caller can reuse the Frame immediately. `SUCCESS` means queued for transmission. Later wire failures appear in transport diagnostics. An error queues nothing. For example, a custom responder that sets `regCount = 0` on a successful FC03 reply gets `ERR_INVALID_FRAME`. Discard that reply. TCP releases the transaction immediately.
+`sendFrame(response, exchangeId)` encodes the response before returning. The caller can reuse the Frame immediately. `SUCCESS` means queued for transmission. Later wire failures appear in transport diagnostics. An error queues nothing.
+
+| Custom TCP responder mistake | Result | Can I correct the reply? |
+| --- | --- | --- |
+| Missing `type = Modbus::RESPONSE` | `ERR_INVALID_MSG_TYPE` | Yes, while the exchange is open. |
+| Unencodable response, such as a normal FC03 reply with `regCount = 0` | `ERR_INVALID_FRAME` | No. TCP releases the transaction immediately. |
 
 The built-in Server constructs its own response. A handler returns a Modbus exception code. If the code is outside the supported set, the Server reports `SLAVE_DEVICE_FAILURE` (0x04) for an addressed request.
 
 **Custom transports.** Dispatch requests with `notifyCallbacks(frame, exchangeId)`. For a deferred reply, `isExchangeOpen(id)` only checks the current state. TCP can close before `sendFrame()`. Call `watchExchange(id)` during dispatch to track disconnection. The TCP HAL must outlive the token.
 
-Implement `getRxTxTaskHandle()` and `wakeExchange()` for a master. Service the shared queue on submission, transmission, reception and timeout. Replies must match the requested ID and function. `_catchAllSlaveIds` applies to server requests only. Master and Client deadlines round up to FreeRTOS ticks with a minimum of one tick, including for zero milliseconds.
+Implement `getRxTxTaskHandle()` and `wakeExchange()` for a master. Service the shared queue on submission, transmission, reception and timeout. When `prepareTx()` succeeds, call `_exchanges.transmitted(sent, now, _extendedSlaveIds)` exactly once after the send attempt and before processing replies. Replies must match the requested ID and function.
+
+- `_extendedSlaveIds` selects the addressing rules. Set it to `true` for TCP on both roles. Unit ID 0 then requires a reply. The default `false` reserves zero for silent serial broadcast writes.
+- `_catchAllSlaveIds` controls server filtering and responder registration. Set it to `true` for a TCP server to accept all Unit IDs with a single responder. Changing this flag leaves the broadcast rules unchanged.
+
+Master and Client deadlines round up to FreeRTOS ticks with a minimum of one tick, including for zero milliseconds.
 
 ```cpp
 namespace ModbusInterface {

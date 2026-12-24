@@ -155,49 +155,33 @@ Since `getConfig()` and `getBaudrate()` return plain integers, they can be saved
 * Automatic connection management and reconnection logic
 * Support for both client and server modes
 
-### Usage pattern
+### TCP setup on Arduino and ESP-IDF
+
+Start the network first. Choose the role that matches your application.
 
 ```cpp
-// Parameters
-uint16_t TCP_SERVER_PORT = 502;                         // Local server port
-IPAddress TCP_CLIENT_IP = IPAddress(192, 168, 1, 100);  // Remote server IP address
-uint16_t TCP_CLIENT_PORT = 502;                         // Remote server port
+// Listen for requests
+ModbusHAL::TCP listener(502);
+ModbusInterface::TCP serverPort(listener, Modbus::SERVER);
 
-// TCP server
-EthernetServer tcpServer(TCP_SERVER_PORT);
-tcpServer.begin();
-
-// TCP client
-EthernetClient tcpClient;
-tcpClient.connect(TCP_CLIENT_IP, TCP_CLIENT_PORT);
+bool startListener() {
+    return listener.begin() && serverPort.begin() == ModbusInterface::IInterface::SUCCESS;
+}
 ```
-
-#### TCP - EZModbus approach (Arduino & ESP-IDF, same API)
 
 ```cpp
-// Parameters
-uint16_t TCP_SERVER_PORT = 502;               // Local server port
-const char* TCP_CLIENT_IP = "192.168.1.100";  // Remote server IP address
-uint16_t TCP_CLIENT_PORT = 502;               // Remote server port
+// Connect to a device
+ModbusHAL::TCP peer("192.168.1.10", 502);
+ModbusInterface::TCP clientPort(peer, Modbus::CLIENT);
 
-// TCP server
-ModbusHAL::TCP tcpServer(TCP_SERVER_PORT);
-if (!tcpServer.begin()) return;
-
-// TCP client
-ModbusHAL::TCP tcpClient(TCP_CLIENT_IP, TCP_CLIENT_PORT);
-if (!tcpClient.begin()) return;
+bool startClientPort() {
+    return peer.begin() && clientPort.begin() == ModbusInterface::IInterface::SUCCESS;
+}
 ```
 
-A TCP Client requires a dotted IPv4 address and a nonzero port. DNS names and `0.0.0.0` are rejected. Startup attempts a connection for up to five seconds. A valid configuration can start even when the peer is offline. Check `isClientConnected()` for connection status. The next request can trigger a reconnect.
+Use a nonzero port and four decimal IPv4 octets without leading zeros. For example, enter `192.168.1.10`. The HAL rejects `192.168.001.010` because lwIP can interpret `010` as octal 8. Short forms, hexadecimal, hostnames and `0.0.0.0` also fail.
 
-The HAL TCP objects are then passed to Modbus interfaces:
-
-```cpp
-ModbusInterface::TCP tcp(tcpServer, Modbus::SERVER);
-// or
-ModbusInterface::TCP tcp(tcpClient, Modbus::CLIENT);
-```
+Startup attempts a connection for up to five seconds. A valid configuration can start even when the peer is offline. Check `isClientConnected()` for connection status. The next request can trigger a reconnect.
 
 !!! note
     * The HAL must outlive the interface using it: destroy the interface first, then stop or destroy the HAL.
