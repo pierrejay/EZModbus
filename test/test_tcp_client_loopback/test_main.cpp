@@ -2914,11 +2914,18 @@ void test_hal_direct_begin_stores_config() {
     spareClientHal.~TCP();
     new (&spareClientHal) ModbusHAL::TCP();
 
-    // Server: an interface begins on it
+    // Reject ambiguous destinations before starting a task or storing a target.
     TEST_ASSERT_FALSE(spareClientHal.beginClient(nullptr, 502));
     TEST_ASSERT_FALSE(spareClientHal.beginClient("plc.local", 502));
     TEST_ASSERT_FALSE(spareClientHal.beginClient("0.0.0.0", 502));
     TEST_ASSERT_FALSE(spareClientHal.beginClient("127.0.0.1", 0));
+    for (const char* ip : {"192.168.001.010", "192.168.1", "502", "0x7f.0.0.1", "127.0.0.1 "}) {
+        TEST_ASSERT_FALSE_MESSAGE(spareClientHal.beginClient(ip, 502), ip);
+        TEST_ASSERT_EQUAL(ModbusHAL::TCP::UNINIT, spareClientHal.getMode());
+    }
+    spareClientHal.~TCP();
+    new (&spareClientHal) ModbusHAL::TCP("127.0.0.010", 502);
+    TEST_ASSERT_FALSE(spareClientHal.begin());
     spareClientHal.~TCP();
     new (&spareClientHal) ModbusHAL::TCP("123.123.123.1234", 502);
     TEST_ASSERT_FALSE(spareClientHal.begin());

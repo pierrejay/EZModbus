@@ -184,7 +184,12 @@ static void enableKeepAlive(int sock) {
 
 static uint32_t stringToIP(const char* ip_str) {
     struct in_addr addr;
-    if (inet_pton(AF_INET, ip_str, &addr) == 1) {
+    // lwIP also accepts short, hexadecimal and octal forms (e.g. .010 is .8).
+    // Only connect if the parsed destination prints exactly as entered.
+    char canonical[INET_ADDRSTRLEN];
+    if (inet_pton(AF_INET, ip_str, &addr) == 1 &&
+        inet_ntop(AF_INET, &addr, canonical, sizeof(canonical)) &&
+        strcmp(canonical, ip_str) == 0) {
         return addr.s_addr;
     }
     Modbus::Debug::LOG_MSGF("Invalid IP address format: %s", ip_str);
