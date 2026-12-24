@@ -20,7 +20,7 @@ TCP::TCP(ModbusHAL::TCP& hal, Modbus::Role role, uint32_t responseMs)
       _rxTxTaskHandle(nullptr)
 {
     _role = role;
-    _extendedSlaveIds = true; // TCP Unit IDs: 1-255
+    _extendedSlaveIds = true; // TCP Unit IDs: 0-255
 
     if (role == Modbus::CLIENT) {
         Modbus::Debug::LOG_MSG("ModbusInterface::TCP (Client) created – connect HAL before calling begin()");
@@ -319,11 +319,7 @@ TCP::Result TCP::handleDecodedFrame(Modbus::Frame& frame, int socketNum, uint32_
         if (!beginServerTransaction(socketNum, connId, transactionId, exchangeId)) {
             // This connection's previous request isn't answered yet, or all transactions are in
             // use: the server is busy for it.
-            // If the request is not a broadcast, we reply with a "Slave Device Busy" exception.
-
-            bool isBroadcast = Modbus::isBroadcastId(frame.slaveId);
-
-            if (frame.type == Modbus::REQUEST && !isBroadcast) {
+            if (frame.type == Modbus::REQUEST) {
                 // Ultra-lightweight (9 bytes) exception response using builders defined in the codec layer
                 std::array<uint8_t, ModbusCodec::TCP::EXCEPTION_FRAME_SIZE> respArr;
                 ByteBuffer respBuf(respArr.data(), respArr.size());
@@ -344,18 +340,6 @@ TCP::Result TCP::handleDecodedFrame(Modbus::Frame& frame, int socketNum, uint32_
         Modbus::Debug::LOG_MSGF("Server received request with MBAP_TID: %d from socket %d", transactionId, socketNum);
 
         notifyCallbacks(frame, exchangeId);
-
-        // Unit ID 0 left unanswered by the application (e.g. forwarded as a broadcast by a
-        // gateway): end its transaction. A response queued meanwhile ends it once sent.
-        // Applications answer Unit ID 0 from the receive callback (Server does).
-        if (Modbus::isBroadcastId(frame.slaveId) && frame.type == Modbus::REQUEST) {
-            Lock guard(_txMutex);
-            TransactionCtx* txn = findServerTransaction(exchangeId);
-            if (txn && !txn->responseQueued) {
-                Modbus::Debug::LOG_MSG("Unit ID 0 request left unanswered, ending transaction");
-                txn->clear();
-            }
-        }
 
         return Success();
     }

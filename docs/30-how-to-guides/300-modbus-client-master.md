@@ -233,14 +233,12 @@ For raw requests, check the [Client result](../20-core-concepts/204-error-handli
 
 ## Handling broadcast requests
 
-Modbus allows broadcast messages that are received by all slaves but not acknowledged:
+!!! warning "RTU address 0 writes to every device on the bus"
+    Both `client.write(0, ...)` and a raw write request with `slaveId = 0` broadcast on RTU. Use addresses 1–247 for individual devices. Validate any configured address before assigning it to the 8-bit `Frame::slaveId` field.
 
-* Set `slaveId` to 0
-* Only write operations are valid for broadcast (per Modbus specification)
-* A broadcast waits its turn in the queue and completes on TX.
-* Use for operations like resetting multiple devices or synchronizing actions
+RTU accepts broadcast writes only (FC05, FC06, FC15 and FC16). A broadcast waits its turn. Success means transmission finished. Devices do not reply, so there is no confirmation that any device applied the write. A raw callback receives a local acknowledgement with the request metadata and an empty payload. Reads at address zero return `ERR_INVALID_FRAME`.
 
-Broadcast operations can significantly reduce bus traffic when updating multiple devices, but come with no guarantee that all devices received the message correctly.
+On TCP, Unit ID 0 is addressed. Reads and writes wait for a reply or an exception. For a direct TCP device, the [Modbus TCP guide, p. 23](https://www.modbus.org/docs/Modbus_Messaging_Implementation_Guide_V1_0b.pdf#page=23) recommends 255 and also accepts 0. Check the routing rules of third-party gateways before writing to zero. The [EZModbus Bridge](302-modbus-bridge.md#bridge-configuration) refuses to convert a TCP request to a serial broadcast.
 
 ## Setting custom request timeout
 

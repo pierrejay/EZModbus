@@ -36,7 +36,7 @@ inline void RTU::processNextEvent() {
     } else if (!wait && _role == Modbus::MASTER && _exchanges.prepareTx(_txBuffer)) {
         _rtt.start();
         const auto result = handleTxRequest();
-        _exchanges.transmitted(result == SUCCESS, xTaskGetTickCount());
+        _exchanges.transmitted(result == SUCCESS, xTaskGetTickCount(), _extendedSlaveIds);
     }
 }
 

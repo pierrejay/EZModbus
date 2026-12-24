@@ -697,13 +697,13 @@ void tcp_failed_connection_and_stale_send_release_fifo_without_retry() {
     TEST_ASSERT_EQUAL(Client::SUCCESS, a.begin());
     TEST_ASSERT_EQUAL(Client::SUCCESS, b.begin());
     TEST_ASSERT_EQUAL(Client::SUCCESS, c.begin());
-    Capture first, second, broadcast;
+    Capture first, second, zero;
     Frame write = request(7);
     write.fc = WRITE_REGISTER;
     a.sendRequest(write, Capture::record, &first);
     b.sendRequest(write, Capture::record, &second);
     write.slaveId = 0;
-    c.sendRequest(write, Capture::record, &broadcast);
+    c.sendRequest(write, Capture::record, &zero);
     hal.connected = false;
     task.run();
     TEST_ASSERT_TRUE(first.result == Result::ERR_TX_FAILED);
@@ -716,8 +716,11 @@ void tcp_failed_connection_and_stale_send_release_fifo_without_retry() {
     task.run();
     TEST_ASSERT_EQUAL(1, hal.sent.size());
     TEST_ASSERT_EQUAL(42, hal.sent[0].connection);
-    TEST_ASSERT_TRUE(broadcast.result == Result::SUCCESS);
-    TEST_ASSERT_EQUAL(0, broadcast.reply.slaveId);
+    TEST_ASSERT_EQUAL(0, zero.calls);
+    write.type = RESPONSE;
+    task.reply(write, hal.sent[0].tid, 42);
+    TEST_ASSERT_TRUE(zero.result == Result::SUCCESS);
+    TEST_ASSERT_EQUAL(0, zero.reply.slaveId);
     TEST_ASSERT_EQUAL(100, task.run());
     TEST_ASSERT_EQUAL(1, first.calls);
     TEST_ASSERT_EQUAL(1, second.calls);
@@ -811,6 +814,18 @@ struct Gateway {
     }
 };
 
+void client_validates_id_before_narrowing() {
+    Gateway g;
+    Client client(g.master);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.begin());
+    uint16_t value = 42;
+    for (int64_t id : {-256LL, -1LL, 248LL, 256LL, 257LL, 4294967296LL}) {
+        TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.write(id, HOLDING_REGISTER, 0, 1, &value));
+        TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.read(id, HOLDING_REGISTER, 0, 1, &value));
+    }
+    TEST_ASSERT_TRUE(g.uart.events.empty());
+}
+
 void validate_coil_before_admission() {
     Gateway g;
     TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, g.bridge.begin());
@@ -881,6 +896,15 @@ void response_queued_during_watch_prevents_bridge_write() {
         TEST_ASSERT_TRUE(g.server.incoming.responseQueued);
         TEST_ASSERT_NULL(g.server.incoming.watched);
         TEST_ASSERT_EQUAL(100, g.uart.queue->poll(0, 100)); // Nothing admitted.
+    }
+    // A concurrent encoding failure clears the transaction during watchRequest.
+    g.serverHal.watching = [&] {
+        Lock guard(g.server._txMutex);
+        g.server.incoming = {};
+    };
+    for (unsigned i = 1; i <= ModbusInterface::TCP::TX_SLOTS; ++i) {
+        g.server.receive(write, i, 101);
+        TEST_ASSERT_EQUAL(100, g.uart.queue->poll(0, 100));
     }
     g.serverHal.watching = {};
     g.server.receive(request(11), 10, 101); // All watch entries must be reusable.
@@ -1057,18 +1081,43 @@ void silent_device_polled_upstream_does_not_starve_client() {
     }
 }
 
-void bridge_broadcast_timeout_and_failure() {
+void zero_is_never_translated_between_tcp_and_rtu() {
     Gateway g;
-    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, g.bridge.begin());
-    auto write = request(7);
-    write.fc = WRITE_REGISTER;
-    write.slaveId = 0;
-    g.server.receive(write, 1, 101);
-    g.serverHal.watches.disconnect(101);
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, g.bridge.begin());
+    Frame f = request(7);
+    f.slaveId = 0;
+    for (auto fc : {READ_HOLDING_REGISTERS, WRITE_REGISTER}) {
+        f.fc = fc;
+        g.server.receive(f, 1, 101);
+        TEST_ASSERT_FALSE(g.uart.queue->prepareTx(g.tx));
+        TEST_ASSERT_EQUAL(GATEWAY_PATH_UNAVAILABLE, g.server.replies.back().frame.exceptionCode);
+    }
+    TEST_ASSERT_EQUAL(2, g.server.replies.size());
+
+    ModbusHAL::UART uart;
+    ModbusInterface::RTU serial(uart, SERVER);
+    ModbusHAL::TCP tcp;
+    ModbusInterface::TCP master(tcp, CLIENT);
+    Bridge reverse(serial, master);
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, reverse.begin());
+    serial.notifyCallbacks(f, 0);
+    master.run();
+    TEST_ASSERT_TRUE(tcp.sent.empty());
+
+    ModbusHAL::UART other;
+    ModbusInterface::RTU source(other, SERVER);
+    Bridge serialOnly(source, g.master);
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, serialOnly.begin());
+    source.notifyCallbacks(f, 0);
+    g.start(7);
+    TEST_ASSERT_FALSE(g.uart.queue->waitingForReply());
+}
+
+void bridge_timeout_and_failure() {
+    Gateway g;
+    TEST_ASSERT_EQUAL(Bridge::SUCCESS, g.bridge.begin());
     g.server.receive(request(8), 2, 102);
     g.server.receive(request(9), 3, 103);
-    g.start(7);
-    TEST_ASSERT_TRUE(g.server.replies.empty());
     g.start(8);
     TEST_ASSERT_EQUAL(0, g.uart.queue->poll(50, 100));
     TEST_ASSERT_TRUE(g.uart.queue->prepareTx(g.tx));
@@ -1085,13 +1134,7 @@ void bridge_full_queue_reclaims_closed_request_in_order() {
     TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, g.bridge.begin());
     g.server.receive(request(1), 1, 101);
     g.start(1);
-    auto write = request(7);
-    write.fc = WRITE_REGISTER;
-    write.slaveId = 0;
-    g.server.receive(write, 2, 102);
-    g.server.receive(request(3), 3, 103);
-    g.server.receive(write, 4, 104);
-    g.server.receive(write, 5, 105);
+    for (unsigned i = 2; i <= 5; ++i) g.server.receive(request(i), i, 100 + i);
     g.server.receive(request(6), 6, 106); // Pool full including the active request
     TEST_ASSERT_EQUAL(1, g.server.replies.size());
     TEST_ASSERT_EQUAL(6, g.server.replies[0].id);
@@ -1099,12 +1142,15 @@ void bridge_full_queue_reclaims_closed_request_in_order() {
     g.serverHal.watches.disconnect(103);
     g.server.receive(request(8), 8, 108);
     g.reply(101);
-    for (unsigned i = 0; i < 3; ++i) g.start(7);
+    for (unsigned i : {2, 4, 5}) {
+        g.start(i);
+        g.reply(100 + i);
+    }
     g.start(8);
     g.reply(108);
-    TEST_ASSERT_EQUAL(3, g.server.replies.size());
+    TEST_ASSERT_EQUAL(6, g.server.replies.size());
     TEST_ASSERT_EQUAL(1, g.server.replies[1].id);
-    TEST_ASSERT_EQUAL(8, g.server.replies[2].id);
+    TEST_ASSERT_EQUAL(8, g.server.replies.back().id);
 }
 
 void bridge_rejected_request_does_not_stall_successor() {
@@ -1126,16 +1172,15 @@ void bridge_rejected_request_does_not_stall_successor() {
     TEST_ASSERT_EQUAL(3, g.server.replies[2].id);
 }
 
-void bridge_admitted_broadcast_survives_master_saturation() {
+void bridge_admitted_write_survives_master_saturation() {
     Gateway g;
     TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, g.bridge.begin());
     g.server.receive(request(1), 1, 101);
     g.start(1);
     g.server.receive(request(2), 2, 102);
-    Frame broadcast = request(3);
-    broadcast.fc = WRITE_REGISTER;
-    broadcast.slaveId = 0;
-    g.server.receive(broadcast, 3, 103);
+    Frame write = request(3);
+    write.fc = WRITE_REGISTER;
+    g.server.receive(write, 3, 103);
     LocalExchange locals[ExchangeQueue::Capacity - 2];
     unsigned address = 10;
     for (auto& local : locals) TEST_ASSERT_TRUE(g.uart.queue->submit(local, request(address++)));
@@ -1152,8 +1197,11 @@ void bridge_admitted_broadcast_survives_master_saturation() {
         g.start(i);
         g.reply(i);
     }
-    g.start(3); // The broadcast still goes out, on the Bridge's next turn
-    TEST_ASSERT_EQUAL(3, g.server.replies.size());
+    g.start(3);
+    write.type = RESPONSE;
+    g.uart.queue->receive(write, 1);
+    TEST_ASSERT_EQUAL(4, g.server.replies.size());
+    TEST_ASSERT_EQUAL(3, g.server.replies.back().id);
     TEST_ASSERT_EQUAL(1, g.server.replies[1].id);
     TEST_ASSERT_EQUAL(2, g.server.replies[2].id);
 }
@@ -1190,11 +1238,7 @@ void bridge_does_not_recycle_a_relay_during_delivery() {
     std::thread worker([&] { g.reply(101); });
     await([&] { return entered.load(); });
     g.serverHal.watches.disconnect(101);
-    // A broadcast uses the extra slot without requiring another TCP connection.
-    Frame broadcast = request(42);
-    broadcast.fc = WRITE_REGISTER;
-    broadcast.slaveId = 0;
-    g.server.receive(broadcast, 9, 109);
+    g.server.receive(request(42), 9, 109);
     for (unsigned i = 2; i <= 5; ++i) g.server.receive(request(i), i, 100 + i);
     release = true;
     worker.join();
@@ -1203,6 +1247,7 @@ void bridge_does_not_recycle_a_relay_during_delivery() {
     TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, g.server.replies[0].frame.exceptionCode);
     TEST_ASSERT_EQUAL(1, g.server.replies[1].id);
     g.start(42);
+    g.reply(142);
     for (unsigned i = 2; i <= 4; ++i) {
         g.start(i);
         g.reply(100 + i);
@@ -1269,10 +1314,9 @@ void bridge_reserves_before_start_and_releases_on_failure() {
         Result begin() override {
             if (_role == SERVER) {
                 receive(request(7), 42, 101);
-                auto broadcast = request(8);
-                broadcast.slaveId = 0;
-                broadcast.fc = WRITE_REGISTER;
-                receive(broadcast, 43, 102);
+                auto zero = request(8);
+                zero.slaveId = 0;
+                receive(zero, 43, 102);
             }
             return fail ? ERR_INIT_FAILED : TCP::begin();
         }
@@ -1287,14 +1331,15 @@ void bridge_reserves_before_start_and_releases_on_failure() {
     master.fail = false;
     server.fail = true;
     TEST_ASSERT_EQUAL(Bridge::ERR_INIT_FAILED, bridge.begin());
-    TEST_ASSERT_EQUAL(1, server.replies.size());
+    TEST_ASSERT_EQUAL(2, server.replies.size());
+    TEST_ASSERT_EQUAL(43, server.replies[1].id);
     TEST_ASSERT_EQUAL(42, server.replies[0].id);
     TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, server.replies[0].frame.exceptionCode);
     server.fail = false;
     TEST_ASSERT_EQUAL(Bridge::SUCCESS, bridge.begin());
     TEST_ASSERT_EQUAL(Bridge::SUCCESS, bridge.begin());
-    TEST_ASSERT_EQUAL(2, server.replies.size());
-    TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, server.replies[1].frame.exceptionCode);
+    TEST_ASSERT_EQUAL(4, server.replies.size());
+    TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, server.replies[3].frame.exceptionCode);
     TEST_ASSERT_FALSE(master.wake.load());
     server.receive(request(9), 44, 103);
     master.run();
@@ -1408,7 +1453,7 @@ void bridge_tcp_rechecks_revocation_after_connect() {
     }
 }
 
-void bridge_tcp_failed_reconnect_then_broadcast() {
+void bridge_tcp_unit_zero_waits_for_reply_and_honors_disconnect() {
     ModbusHAL::TCP upstream, downstream;
     ModbusInterface::TCP server(upstream, SERVER), bus(downstream, CLIENT, 50);
     Bridge bridge(server, bus);
@@ -1426,9 +1471,19 @@ void bridge_tcp_failed_reconnect_then_broadcast() {
     downstream.connected = true;
     downstream.connecting = [&] { upstream.watches.disconnect(102); };
     bus.run();
+    TEST_ASSERT_TRUE(downstream.sent.empty());
+    downstream.connecting = nullptr;
+    server.receive(write, 3, 103);
+    bus.run();
     TEST_ASSERT_EQUAL(1, downstream.sent.size());
     TEST_ASSERT_EQUAL(0, downstream.sent[0].frame.slaveId);
     TEST_ASSERT_TRUE(server.replies.empty());
+    write.type = RESPONSE;
+    write.exceptionCode = ILLEGAL_DATA_ADDRESS;
+    bus.reply(write, downstream.sent[0].tid, downstream.connection);
+    TEST_ASSERT_EQUAL(1, server.replies.size());
+    TEST_ASSERT_EQUAL(3, server.replies[0].id);
+    TEST_ASSERT_EQUAL(ILLEGAL_DATA_ADDRESS, server.replies[0].frame.exceptionCode);
 }
 
 void uart_timing_tracks_format_and_baud() {
@@ -1598,6 +1653,7 @@ int main() {
     RUN_TEST(tcp_failed_connection_and_stale_send_release_fifo_without_retry);
     RUN_TEST(tcp_disconnect_after_write_frees_fifo_without_replay);
     RUN_TEST(tcp_callback_resubmits_then_blocking_caller_collects_reply);
+    RUN_TEST(client_validates_id_before_narrowing);
     RUN_TEST(validate_coil_before_admission);
     RUN_TEST(write_echo_must_match_the_actual_request);
     RUN_TEST(response_queued_during_watch_prevents_bridge_write);
@@ -1607,10 +1663,11 @@ int main() {
     RUN_TEST(dropped_request_does_not_use_up_a_turn);
     RUN_TEST(every_requester_gets_its_turn);
     RUN_TEST(silent_device_polled_upstream_does_not_starve_client);
-    RUN_TEST(bridge_broadcast_timeout_and_failure);
+    RUN_TEST(zero_is_never_translated_between_tcp_and_rtu);
+    RUN_TEST(bridge_timeout_and_failure);
     RUN_TEST(bridge_full_queue_reclaims_closed_request_in_order);
     RUN_TEST(bridge_rejected_request_does_not_stall_successor);
-    RUN_TEST(bridge_admitted_broadcast_survives_master_saturation);
+    RUN_TEST(bridge_admitted_write_survives_master_saturation);
     RUN_TEST(bridge_reclaims_active_slot_but_old_reply_cannot_reach_new_connection);
     RUN_TEST(bridge_does_not_recycle_a_relay_during_delivery);
     RUN_TEST(bridge_teardown_joins_delivery_and_withdraws_all_slots);
@@ -1620,7 +1677,7 @@ int main() {
     RUN_TEST(concurrent_clients_share_one_bus);
     RUN_TEST(revoked_while_connecting);
     RUN_TEST(bridge_tcp_rechecks_revocation_after_connect);
-    RUN_TEST(bridge_tcp_failed_reconnect_then_broadcast);
+    RUN_TEST(bridge_tcp_unit_zero_waits_for_reply_and_honors_disconnect);
     RUN_TEST(uart_timing_tracks_format_and_baud);
     RUN_TEST(silent_peer_reports_response_timeout_with_defaults);
     RUN_TEST(helpers_distinguish_exceptions_from_transport_errors);

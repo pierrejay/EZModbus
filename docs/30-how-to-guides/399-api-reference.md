@@ -326,16 +326,16 @@ namespace Modbus {
 
         // T = uint16_t for registers, bool or uint16_t for bits.
         // Helpers alone return ERR_EXCEPTION. rspExcep is cleared on all other results.
-        template<typename T>
-        [[nodiscard]] Result read(uint8_t slaveId,
+        template<typename T, typename Id>
+        [[nodiscard]] Result read(Id slaveId,
                     RegisterType regType,
                     uint16_t startAddr,
                     uint16_t qty,
                     T* dst,
                     ExceptionCode* rspExcep = nullptr);
 
-        template<typename T>
-        [[nodiscard]] Result write(uint8_t slaveId,
+        template<typename T, typename Id>
+        [[nodiscard]] Result write(Id slaveId,
                      RegisterType regType,
                      uint16_t startAddr,
                      uint16_t qty,
@@ -344,6 +344,8 @@ namespace Modbus {
     };
 }
 ```
+
+The helpers check the integer ID before narrowing it to a byte. RTU uses 1–247 for individual devices. **RTU writes to 0 broadcast to every device and complete on transmission without a reply.** RTU reads at 0 fail. TCP uses 0–255 and waits for replies at every ID. See [Bridge routing](302-modbus-bridge.md#bridge-configuration) before forwarding requests.
 
 ### Modbus Server (Slave)
 

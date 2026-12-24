@@ -2158,50 +2158,39 @@ void test_server_unencodable_response_is_silent() {
     Modbus::Logger::logln();
 }
 
-// An application that leaves a Unit ID 0 request unanswered (e.g. a gateway forwarding it as
-// a broadcast) ends its transaction: the next request must not get SLAVE_DEVICE_BUSY.
-void test_server_unanswered_unit_id_0_ends_transaction() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_SERVER_UNANSWERED_UNIT_ID_0_ENDS_TRANSACTION");
-
-    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
-        if (request.slaveId == 0) return; // Silent
-        Modbus::Frame response;
-        response.clear();
-        response.type = Modbus::RESPONSE;
-        response.fc = request.fc;
-        response.slaveId = request.slaveId;
-        response.regAddress = request.regAddress;
-        response.regCount = 1;
-        response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId);
-    });
-
+// A TCP application may reply later, including to a request with Unit ID zero.
+void test_server_unit_zero_deferred_reply() {
+    static std::atomic<uint32_t> pending;
+    pending = 0;
+    beginIsolatedServer([](const Modbus::Frame&, uint32_t id) { pending = id; });
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
-    TEST_ASSERT_TRUE_MESSAGE(sock >= 0, "raw connect to server failed");
-
+    TEST_ASSERT_TRUE(sock >= 0);
     uint8_t req[RAW_READ_HR_REQ_SIZE];
-    rawBuildReadHrRequest(req, 0x0E21, 0, 0x00);
+    rawBuildReadHrRequest(req, 0x0E21, 0, 0);
     TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
     vTaskDelay(pdMS_TO_TICKS(200));
-    uint8_t leftover[RAW_READ_HR_RESP_SIZE];
-    bool unexpected = ::recv(sock, leftover, sizeof(leftover), MSG_DONTWAIT) > 0;
+    TEST_ASSERT_NOT_EQUAL(0, pending.load());
 
-    rawBuildReadHrRequest(req, 0x0E22, 0);
+    // A second transaction on the same connection gets a busy exception.
+    rawBuildReadHrRequest(req, 0x0E22, 0, 0);
     TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
-    uint8_t resp[RAW_READ_HR_RESP_SIZE];
-    size_t got = rawRecvExact(sock, resp, sizeof(resp));
+    uint8_t busy[9], resp[RAW_READ_HR_RESP_SIZE];
+    TEST_ASSERT_EQUAL(sizeof(busy), rawRecvExact(sock, busy, sizeof(busy)));
+    TEST_ASSERT_EQUAL_HEX16(0x0E22, rawTid(busy));
+    TEST_ASSERT_EQUAL(Modbus::SLAVE_DEVICE_BUSY, busy[8]);
+
+    Modbus::Frame reply{};
+    reply.type = Modbus::RESPONSE;
+    reply.fc = Modbus::READ_HOLDING_REGISTERS;
+    reply.slaveId = 0;
+    reply.regCount = 1;
+    reply.data[0] = 0xBBBB;
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, isolatedServerIf.sendFrame(reply, pending.load()));
+    TEST_ASSERT_EQUAL(sizeof(resp), rawRecvExact(sock, resp, sizeof(resp)));
     ::close(sock);
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_FALSE_MESSAGE(unexpected, "unanswered request got a response");
-    TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "next request not answered");
-    TEST_ASSERT_EQUAL_HEX16(0x0E22, rawTid(resp));
-    TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x03, resp[7], "next request got an exception");
+    TEST_ASSERT_EQUAL_HEX16(0x0E21, rawTid(resp));
+    TEST_ASSERT_EQUAL(0, resp[6]);
     TEST_ASSERT_EQUAL_HEX16(0xBBBB, rawReadHrRespValue(resp));
-
-    Modbus::Logger::logln("TEST_SERVER_UNANSWERED_UNIT_ID_0_ENDS_TRANSACTION - OK");
-    Modbus::Logger::logln();
 }
 
 // Regression: a transaction only remembered the socket number. When client A disconnected
@@ -3240,160 +3229,37 @@ void test_invalid_parameters() {
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
 }
 
-void test_broadcast_read_rejected() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_BROADCAST_READ_REJECTED - CASE 1: SYNC BROADCAST READ W/ HELPER (NOW sendRequest)");
-    
-    // Try to read in broadcast (not allowed by Modbus spec)
-    // int32_t value; // Not filled
-    Modbus::Frame broadcastReadRequest = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::READ_HOLDING_REGISTERS,
-        .slaveId = BROADCAST_SLAVE_ID,  // Broadcast address
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame broadcastReadResponse;
-    auto result = client.sendRequest(broadcastReadRequest, broadcastReadResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result); // Should be caught by client before sending
-    
-    Modbus::Logger::logln("TEST_BROADCAST_READ_REJECTED - CASE 2: SYNC BROADCAST READ W/O HELPER");
-    
-    // Also check with a raw request
-    Modbus::Frame request = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::READ_HOLDING_REGISTERS,
-        .slaveId = BROADCAST_SLAVE_ID,
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .data = {},
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame response;
-    result = client.sendRequest(request, response);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
+void test_tcp_unit_zero_helpers() {
+    using Client = Modbus::Client;
+    uint16_t value = 42, actual = 0;
+    Modbus::ExceptionCode detail{};
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.write(0, Modbus::HOLDING_REGISTER, 100, 1, &value));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.read(0, Modbus::HOLDING_REGISTER, 100, 1, &actual));
+    TEST_ASSERT_EQUAL(value, actual);
+    TEST_ASSERT_EQUAL(Client::ERR_EXCEPTION,
+        client.write(0, Modbus::HOLDING_REGISTER, MBT_INIT_REG_COUNT, 1, &value, &detail));
+    TEST_ASSERT_EQUAL(Modbus::ILLEGAL_DATA_ADDRESS, detail);
 }
 
-void test_broadcast() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_BROADCAST - CASE 1: SYNC BROADCAST WRITE W/ HELPER (NOW sendRequest)");
-    
-    // Test of broadcast write
-    // int32_t writeResult; // Old helper artifact
-    Modbus::Frame broadcastWriteRequest = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::WRITE_REGISTER, // Assuming single register write
-        .slaveId = BROADCAST_SLAVE_ID,  // Broadcast address
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .data = {42},
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame broadcastWriteResponse; // Will not be filled for broadcast
-    auto result = client.sendRequest(broadcastWriteRequest, broadcastWriteResponse);
-    // For broadcast, sendRequest should return SUCCESS if TX is OK. No response is waited for.
-    // The old helper set writeResult = 1 immediately.
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    // TEST_ASSERT_EQUAL(1, writeResult); // Implicitly tested by SUCCESS from sendRequest for broadcast
-
-    // Calls to Modbus::Client::poll() to release the UART bus after sending the request without response
-    // This is now handled internally by the client's poll task.
-    // We need to ensure the client becomes ready again.
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Add some time to let ModbusTestServer resynchronize
-    vTaskDelay(pdMS_TO_TICKS(500));
-    
-    // Check that the value has been written on the server
-    int32_t readValue;
-    Modbus::Frame readCheckRequest = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::READ_HOLDING_REGISTERS,
-        .slaveId = TEST_SLAVE_ID, // Normal read to check
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame readCheckResponse;
-    result = client.sendRequest(readCheckRequest, readCheckResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readCheckResponse.exceptionCode);
-    readValue = readCheckResponse.data[0];
-    TEST_ASSERT_EQUAL(42, readValue);
-    
-    Modbus::Logger::logln("TEST_BROADCAST - CASE 2: ASYNC BROADCAST WRITE W/ HELPER");
-    
-    // Broadcast completion follows TX.
+void test_tcp_unit_zero_async() {
+    using Client = Modbus::Client;
+    Modbus::Frame request{}, reply{};
+    request.type = Modbus::REQUEST;
+    request.fc = Modbus::WRITE_REGISTER;
+    request.slaveId = 0;
+    request.regAddress = 100;
+    request.regCount = 1;
+    request.data[0] = 43;
     AsyncAnswer answer;
-    // writeResult again is an old helper artifact for broadcast.
-    broadcastWriteRequest.data = {43}; // Update value to write
-    result = answer.start(client, broadcastWriteRequest, broadcastWriteResponse);
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());  // Must be DONE quickly
-
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Add some time to let ModbusTestServer resynchronize
-    vTaskDelay(pdMS_TO_TICKS(500));
-    
-    // Check that the value has been written
-    result = client.sendRequest(readCheckRequest, readCheckResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readCheckResponse.exceptionCode);
-    readValue = readCheckResponse.data[0];
-    TEST_ASSERT_EQUAL(43, readValue);
-    
-    Modbus::Logger::logln("TEST_BROADCAST - CASE 3: ASYNC BROADCAST WRITE W/O HELPER");
-    
-    // Test with a raw request
-    Modbus::Frame request = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::WRITE_REGISTER,
-        .slaveId = BROADCAST_SLAVE_ID,  // Broadcast address
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .data = {44},
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame response;
-    result = answer.start(client, request, response);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());  // Must be DONE immediately
-
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Add some time to let ModbusTestServer resynchronize
-    vTaskDelay(pdMS_TO_TICKS(500));
-    
-    // Check that the value has been written
-    result = client.sendRequest(readCheckRequest, readCheckResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readCheckResponse.exceptionCode);
-    readValue = readCheckResponse.data[0];
-    TEST_ASSERT_EQUAL(44, readValue);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, answer.start(client, request, reply));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, answer.wait());
+    TEST_ASSERT_EQUAL(0, reply.slaveId);
+    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, reply.exceptionCode);
+    TEST_ASSERT_EQUAL(43, reply.data[0]); // The actual FC06 echo, not a local TX acknowledgement.
+    request.fc = Modbus::READ_HOLDING_REGISTERS;
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.sendRequest(request, reply));
+    TEST_ASSERT_EQUAL(43, reply.data[0]);
 }
-
 
 // TEST_CONCURRENT_CALLS DATA STRUCTURES & TASKS
 // Two tasks (one per core when there are two) send a synchronous request at the same time: the
@@ -4082,7 +3948,7 @@ void setup() {
     RUN_TEST(test_server_unit_id_0);
     RUN_TEST(test_server_malformed_requests_exceptions);
     RUN_TEST(test_server_unencodable_response_is_silent);
-    RUN_TEST(test_server_unanswered_unit_id_0_ends_transaction);
+    RUN_TEST(test_server_unit_zero_deferred_reply);
     RUN_TEST(test_server_response_not_sent_to_reused_socket);
     RUN_TEST(test_server_safety_timeout_spares_queued_response);
     RUN_TEST(test_server_one_response_per_transaction);
@@ -4099,8 +3965,8 @@ void setup() {
     RUN_TEST(test_interface_recreate_under_rx_traffic);
     RUN_TEST(test_modbus_exceptions);
     RUN_TEST(test_invalid_parameters);
-    RUN_TEST(test_broadcast_read_rejected);
-    RUN_TEST(test_broadcast);
+    RUN_TEST(test_tcp_unit_zero_helpers);
+    RUN_TEST(test_tcp_unit_zero_async);
     RUN_TEST(test_concurrent_calls);
     RUN_TEST(test_back_to_back_high_priority);
     RUN_TEST(test_response_not_taken_by_request_started_during_delivery);

@@ -193,7 +193,7 @@ public:
     bool waitingForReply() const { return awaitingReply; }
 
     // Called exactly once after each successful prepareTx(), before handling RX.
-    void transmitted(bool success, TickType_t now) {
+    void transmitted(bool success, TickType_t now, bool extendedSlaveIds = false) {
         Delivery done;
         Frame echo;
         {
@@ -201,7 +201,7 @@ public:
             if (!success) {
                 done = finish(active && !active->upstream.valid() ? Result::CANCELLED : Result::ERR_TX_FAILED);
             }
-            else if (isBroadcastId(meta.slaveId)) {
+            else if (!extendedSlaveIds && isBroadcastId(meta.slaveId)) {
                 echo.type = RESPONSE;
                 echo.slaveId = meta.slaveId;
                 echo.fc = meta.fc;

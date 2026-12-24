@@ -10,7 +10,7 @@ struct TCP {
     uint32_t connection = 41;
     bool connected = true;
     std::function<void()> connecting, sending, watching;
-    static constexpr size_t MAX_ACTIVE_SOCKETS = 4;
+    static constexpr size_t MAX_ACTIVE_SOCKETS = 6; // Allow a full five-relay Bridge plus one waiting peer.
     ConnectionRequests<MAX_ACTIVE_SOCKETS> watches;
     Modbus::RequestStatus* watchRequest(int, uint32_t conn, uint32_t id) {
         auto* status = watches.bind(conn, id);

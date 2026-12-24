@@ -55,7 +55,7 @@ WiFiSTA wifi(WIFI_SSID, WIFI_PASSWORD, MAX_RETRY);
 // MODBUS CONFIGURATION & INSTANCES
 // ===================================================================================
 
-#define THERMOSTAT_SLAVE_ID 1  // Slave ID of the remote slave (Modbus TCP -> value doesn't matter)
+#define THERMOSTAT_SLAVE_ID 1  // Unit ID echoed by the server or routed by a gateway
 
 // TCP communication
 TCP tcp(MODBUS_SERVER_IP, MODBUS_SERVER_PORT);

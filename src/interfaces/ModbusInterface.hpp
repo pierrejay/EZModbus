@@ -253,7 +253,7 @@ namespace ModbusInterface {
         }
 
         /* @brief Get the extended slave IDs flag
-         * @return true if slave IDs above the RTU limit (up to 255) are valid on this interface
+         * @return true if this interface uses addressed Unit IDs 0–255
          */
         inline bool checkExtendedSlaveIds() const {
             return _extendedSlaveIds;
@@ -275,7 +275,7 @@ namespace ModbusInterface {
         Mutex _callbackMutex; 
         Modbus::Role _role;
         bool _catchAllSlaveIds = false; // Can be overridden by the derived class to ignore Slave ID field (especially TCP server)
-        bool _extendedSlaveIds = false; // Can be overridden by the derived class to accept slave IDs up to 255 (TCP Unit IDs)
+        bool _extendedSlaveIds = false; // TCP addresses 0–255. RTU reserves zero for broadcast.
 
     }; // class IInterface
 

@@ -113,36 +113,11 @@ namespace ModbusCodec {
      * @return true if the slave ID is valid, false otherwise
      */
     inline bool isValidSlaveId(const uint8_t slaveId, const uint8_t fc, const Modbus::MsgType type, bool extendedSlaveId = false) {
-        // All regular slave IDs are valid
-        if (slaveId >= 1 && slaveId <= Modbus::MAX_SLAVE_ID) return true;
-
-        // Extended (TCP Unit IDs): 248-255 are valid too, and 0 in responses (a TCP server answers
-        // Unit ID 0); requests with 0 keep the broadcast rules below
-        if (extendedSlaveId && (slaveId != 0 || type == Modbus::RESPONSE)) return true;
-
-        // For responses, only regular slaves IDs are valid
-        if (type == Modbus::RESPONSE) return false;
-
-        // For requests:
-        switch ((Modbus::FunctionCode)fc) {
-            // READ requests cannot have a broadcast ID
-            case Modbus::READ_COILS:
-            case Modbus::READ_DISCRETE_INPUTS:
-            case Modbus::READ_HOLDING_REGISTERS:
-            case Modbus::READ_INPUT_REGISTERS:
-                return false;
-            // WRITE requests can have a broadcast ID
-            case Modbus::WRITE_COIL:
-            case Modbus::WRITE_REGISTER:
-            case Modbus::WRITE_MULTIPLE_COILS:
-            case Modbus::WRITE_MULTIPLE_REGISTERS:
-                for (auto id : Modbus::BROADCAST_SLAVE_IDS) {
-                    if (slaveId == id) return true;
-                }
-                return false;
-            default:
-                return false;
-        }
+        // Every TCP Unit ID, including zero, is addressed.
+        if (extendedSlaveId || (slaveId >= 1 && slaveId <= Modbus::MAX_SLAVE_ID)) return true;
+        if (type != Modbus::REQUEST || !Modbus::isBroadcastId(slaveId)) return false;
+        return fc == Modbus::WRITE_COIL || fc == Modbus::WRITE_REGISTER ||
+               fc == Modbus::WRITE_MULTIPLE_COILS || fc == Modbus::WRITE_MULTIPLE_REGISTERS;
     }
 
     /* @brief Check if a register address is valid
@@ -199,7 +174,7 @@ namespace ModbusCodec {
 
     /* @brief Check if a frame is valid
      * @param frame The frame to check
-     * @param extendedSlaveId Whether the slave ID is extended (for TCP frames: Unit ID 1...255 accepted, 0 still broadcast)
+     * @param extendedSlaveId Whether the slave ID is extended (for TCP frames: Unit IDs 0...255 accepted)
      * @return true if the frame is valid, false otherwise
      */
     inline Result isValidFrame(const Modbus::Frame& frame, bool extendedSlaveId = false) {

@@ -51,6 +51,8 @@ Live changes preserve automatic or manual RTU silence. Keep using the individual
 
 ## Client and Bridge
 
+**Check writes to address 0.** RTU still broadcasts them without confirmation. TCP Clients now wait for a reply at Unit ID 0, including for reads. The Bridge rejects TCP → RTU requests at zero with exception 0x0A and ignores RTU broadcasts to TCP. TCP → TCP treats zero as addressed. RTU → RTU forwards broadcast writes. Check [gateway routing](../30-how-to-guides/302-modbus-bridge.md#bridge-configuration) before upgrading.
+
 | Previous code | What to do |
 | --- | --- |
 | `client.sendRequest(req, reply, &tracker)` | [`client.sendRequest(req, onReply, ctx)`](../30-how-to-guides/300-modbus-client-master.md#asynchronous-mode-with-response-callback-non-blocking) and remove the `Client::NODATA` polling loop. |

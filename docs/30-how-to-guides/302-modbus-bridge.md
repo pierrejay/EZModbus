@@ -50,9 +50,16 @@ if (bridge.begin() != Modbus::Bridge::SUCCESS) {
 
 ## Bridge configuration
 
-When setting up a Modbus bridge to connect different networks, there are two critical concepts to understand:
+| Incoming → outgoing | Address or Unit ID 0 |
+| --- | --- |
+| TCP → RTU | Return `GATEWAY_PATH_UNAVAILABLE` (0x0A) for a read or write. Nothing reaches the serial bus. |
+| TCP → TCP | Forward the request and relay the response, including any exception. |
+| RTU → TCP | Ignore the broadcast. No TCP request or RTU reply. |
+| RTU → RTU | Forward the broadcast write to the other bus without replying. |
 
-* Each incoming request borrows a relay from the Bridge and joins the same queue as local Clients. Requesters take turns: while a local Client waits, the Bridge sends one request at a time before giving way, so several upstream connections polling a silent device cannot starve it. The relayed requests keep their order. By default five relay slots are available, including active requests and broadcasts. Saturation of the relay pool or the queue produces `SLAVE_DEVICE_BUSY` for unicast. Each TCP connection can have one open request. Unit ID zero follows the initiating Client’s broadcast convention, including for a TCP destination. Only writes are forwarded and no reply is sent upstream.
+An RTU broadcast can affect every device on both serial segments. See [Modbus over Serial Line, §2.1](https://www.modbus.org/file/secure/modbusoverseriallegacy.pdf#page=7). Blocking the TCP to RTU conversion is an EZModbus routing policy.
+
+* Each admitted request borrows a relay and joins the same queue as local Clients. The Bridge yields to other requesters after each turn. The default pool holds five relays. A full pool or queue returns `SLAVE_DEVICE_BUSY` for addressed requests. Each TCP connection can have one open request.
 * When configuring the bridge, you must think from the perspective of your connection **relative to the host (microcontroller running EZModbus)**, not from the perspective of the device itself:
     * If you’re connecting to a Modbus slave device (like a sensor or actuator), that segment of your bridge must be configured as `MASTER`/`CLIENT`
     * If you’re connecting to a Modbus master device (like a PLC/SCADA system), that segment of your bridge must be configured as `SLAVE`/`SERVER`

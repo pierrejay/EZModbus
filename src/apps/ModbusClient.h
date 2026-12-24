@@ -116,13 +116,13 @@ public:
     // ===================================================================================
 
     // Supply qty elements. Registers require uint16_t. Bits accept bool or uint16_t.
-    template<typename T>
-    [[nodiscard]] Result read(uint8_t slaveId, Modbus::RegisterType regType, uint16_t startAddr,
+    template<typename T, typename Id>
+    [[nodiscard]] Result read(Id slaveId, Modbus::RegisterType regType, uint16_t startAddr,
                 uint16_t qty, T* dst, Modbus::ExceptionCode* rspExcep = nullptr);
 
     // Coils accept bool or uint16_t (nonzero means on). Holding registers require uint16_t.
-    template<typename T>
-    [[nodiscard]] Result write(uint8_t slaveId, Modbus::RegisterType regType, uint16_t startAddr,
+    template<typename T, typename Id>
+    [[nodiscard]] Result write(Id slaveId, Modbus::RegisterType regType, uint16_t startAddr,
                  uint16_t qty, const T* src, Modbus::ExceptionCode* rspExcep = nullptr);
 
 
@@ -139,19 +139,21 @@ private:
 // TEMPLATE IMPLEMENTATIONS FOR READ/WRITE HELPERS
 // ===================================================================================
 
-template<typename T>
-Client::Result Client::read(uint8_t slaveId, Modbus::RegisterType regType, uint16_t startAddr,
+template<typename T, typename Id>
+Client::Result Client::read(Id slaveId, Modbus::RegisterType regType, uint16_t startAddr,
                             uint16_t qty, T* dst, Modbus::ExceptionCode* rspExcep) {
     static_assert(std::is_same_v<T, uint16_t> || std::is_same_v<T, bool>,
                   "Client::read requires a uint16_t or bool buffer");
+    static_assert(std::is_integral_v<Id> && !std::is_same_v<Id, bool>, "Pass a numeric unit ID");
     if (rspExcep) *rspExcep = NULL_EXCEPTION;
+    if (static_cast<uint64_t>(slaveId) > UINT8_MAX) return Error(ERR_INVALID_FRAME, "invalid unit ID");
     if (!dst || !qty) return Error(ERR_INVALID_FRAME, "invalid buffer or quantity");
     const bool bits = regType == COIL || regType == DISCRETE_INPUT;
     if (!bits && std::is_same_v<T, bool>) return Error(ERR_INVALID_FRAME, "registers require uint16_t");
 
     Frame frame;
     frame.type = Modbus::REQUEST;
-    frame.slaveId = slaveId;
+    frame.slaveId = static_cast<uint8_t>(slaveId);
     frame.regAddress = startAddr;
     frame.regCount = qty;
 
@@ -184,17 +186,19 @@ Client::Result Client::read(uint8_t slaveId, Modbus::RegisterType regType, uint1
     return SUCCESS;
 }
 
-template<typename T>
-Client::Result Client::write(uint8_t slaveId, Modbus::RegisterType regType, uint16_t startAddr,
+template<typename T, typename Id>
+Client::Result Client::write(Id slaveId, Modbus::RegisterType regType, uint16_t startAddr,
                              uint16_t qty, const T* src, Modbus::ExceptionCode* rspExcep) {
     static_assert(std::is_same_v<T, uint16_t> || std::is_same_v<T, bool>,
                   "Client::write requires a uint16_t or bool buffer");
+    static_assert(std::is_integral_v<Id> && !std::is_same_v<Id, bool>, "Pass a numeric unit ID");
     if (rspExcep) *rspExcep = NULL_EXCEPTION;
+    if (static_cast<uint64_t>(slaveId) > UINT8_MAX) return Error(ERR_INVALID_FRAME, "invalid unit ID");
     if (!src || !qty) return Error(ERR_INVALID_FRAME, "invalid buffer or quantity");
 
     Frame frame;
     frame.type = REQUEST;
-    frame.slaveId = slaveId;
+    frame.slaveId = static_cast<uint8_t>(slaveId);
     frame.regAddress = startAddr;
     if (regType == COIL) {
         frame.fc = qty == 1 ? WRITE_COIL : WRITE_MULTIPLE_COILS;
