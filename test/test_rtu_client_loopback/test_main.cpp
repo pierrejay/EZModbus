@@ -1745,6 +1745,16 @@ void test_uart_long_timeout_saturates() {
 
 // Regression: begin(&queue) never wrote the driver's event queue to its parameter. Spare HAL on
 // UART0 (console on USB), pins left unchanged.
+void test_uart_rejects_bad_startup_config() {
+    using Uart = ModbusHAL::UART;
+    Uart wrongFormat(EZM_SERIAL, 9600, Uart::CONFIG_8E1, EZM_RX, EZM_TX);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, wrongFormat.begin());
+    Uart tooSlow(UART_NUM_0, Uart::MIN_BAUD_RATE - 1);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, tooSlow.begin());
+    Uart tooFast(UART_NUM_0, Uart::MAX_BAUD_RATE + 1);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, tooFast.begin());
+}
+
 void test_uart_begin_returns_event_queue() {
     ModbusHAL::UART::IDFConfig cfg;
     cfg.uartNum = UART_NUM_0;
@@ -2222,6 +2232,7 @@ void setup() {
     // RX robustness tests
     RUN_TEST(test_rx_zero_byte_read_keeps_buffer);
     RUN_TEST(test_uart_long_timeout_saturates);
+    RUN_TEST(test_uart_rejects_bad_startup_config);
     RUN_TEST(test_uart_begin_returns_event_queue);
     RUN_TEST(test_uart_rejected_setting_keeps_previous);
 

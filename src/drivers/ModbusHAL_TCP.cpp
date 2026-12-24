@@ -43,12 +43,8 @@ TCP::TCP(uint16_t serverPort) : TCP() {
 // Client constructor
 TCP::TCP(const char* serverIP, uint16_t port) : TCP() {
     _cfgMode = CfgMode::CLIENT;
-    if (serverIP) {
-        strncpy(_cfgIP, serverIP, sizeof(_cfgIP) - 1);
-        _cfgIP[sizeof(_cfgIP) - 1] = '\0';
-    } else {
-        _cfgIP[0] = '\0';
-    }
+    // A truncated hostname or malformed address can be a valid but different IP.
+    if (serverIP && strlen(serverIP) < sizeof(_cfgIP)) strcpy(_cfgIP, serverIP);
     _cfgPort = port;
 }
 
@@ -343,14 +339,17 @@ bool TCP::beginClient(const char* serverIP, uint16_t port) {
         Modbus::Debug::LOG_MSG("Client already running or server mode active.");
         return false;
     }
+    // Reject a bad destination before starting a task. A valid but temporarily
+    // unreachable peer can still reconnect on the first request.
+    if (!serverIP || !port || strlen(serverIP) >= sizeof(_cfgIP) || !stringToIP(serverIP)) {
+        Modbus::Debug::LOG_MSG("Invalid client IPv4 address or port");
+        return false;
+    }
     Modbus::Debug::LOG_MSGF("Beginning client to %s:%u", serverIP, port);
     _isServer = false;
     // Config stored when called directly: checked by the interface, target of the reconnections
     _cfgMode = CfgMode::CLIENT;
-    if (serverIP != _cfgIP) { // begin() passes the stored IP
-        strncpy(_cfgIP, serverIP ? serverIP : "", sizeof(_cfgIP) - 1);
-        _cfgIP[sizeof(_cfgIP) - 1] = '\0';
-    }
+    if (serverIP != _cfgIP) strcpy(_cfgIP, serverIP);
     _cfgPort = port;
 
     if (!setupClientSocket(serverIP, port)) {

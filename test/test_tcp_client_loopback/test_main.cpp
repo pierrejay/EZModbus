@@ -2911,6 +2911,14 @@ void test_hal_direct_begin_stores_config() {
     new (&spareClientHal) ModbusHAL::TCP();
 
     // Server: an interface begins on it
+    TEST_ASSERT_FALSE(spareClientHal.beginClient(nullptr, 502));
+    TEST_ASSERT_FALSE(spareClientHal.beginClient("plc.local", 502));
+    TEST_ASSERT_FALSE(spareClientHal.beginClient("0.0.0.0", 502));
+    TEST_ASSERT_FALSE(spareClientHal.beginClient("127.0.0.1", 0));
+    spareClientHal.~TCP();
+    new (&spareClientHal) ModbusHAL::TCP("123.123.123.1234", 502);
+    TEST_ASSERT_FALSE(spareClientHal.begin());
+
     bool serverBegun = spareServerHal.beginServer(SPARE_HAL_TEST_PORT);
     auto* serverIfc = new (spareIfcStorage) ModbusInterface::TCP(spareServerHal, Modbus::SERVER);
     auto serverIfcRes = serverIfc->begin();

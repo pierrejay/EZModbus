@@ -138,6 +138,8 @@ ModbusInterface::RTU rtu(uart, Modbus::CLIENT);
     * The interface destructor waits for its task to finish, e.g. a frame being transmitted (up to ~300 ms at 9600 baud).
     * Never destroy the interface from a Modbus callback: the callback runs in the task it is waiting for.
 
+The Arduino constructor takes `SERIAL_*` constants. The ESP-IDF constructor and `setConfig()` on both frameworks take `ModbusHAL::UART::CONFIG_*` constants. An unknown format or a baud rate outside 300–5000000 makes `begin()` return `ESP_ERR_INVALID_ARG`. The hardware may impose tighter limits.
+
 #### Runtime reconfiguration
 
 Set the baud rate and line format before `begin()` or between transactions on a running link. You can change the entire format or individual fields.
@@ -216,12 +218,14 @@ uint16_t TCP_CLIENT_PORT = 502;               // Remote server port
 
 // TCP server
 ModbusHAL::TCP tcpServer(TCP_SERVER_PORT);
-tcpServer.begin(); // Handles all TCP configuration
+if (!tcpServer.begin()) return;
 
 // TCP client
 ModbusHAL::TCP tcpClient(TCP_CLIENT_IP, TCP_CLIENT_PORT);
-tcpClient.begin(); // Handles all TCP configuration & connection to remote server (returns a bool)
+if (!tcpClient.begin()) return;
 ```
+
+A TCP Client requires a dotted IPv4 address and a nonzero port. DNS names and `0.0.0.0` are rejected. Startup attempts a connection for up to five seconds. A valid configuration can start even when the peer is offline. Check `isClientConnected()` for connection status. The next request can trigger a reconnect.
 
 The HAL TCP objects are then passed to Modbus interfaces:
 
