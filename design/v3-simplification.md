@@ -113,7 +113,7 @@ A separate bench probe timestamped falling edges on the wired peer RX pin. It su
 
 For a 255-byte zero payload on the C6 LP-UART, the probe timed the falling edge of software DE relative to the final stop bit. Release followed the stop bit by approximately 232, 76 and 40 µs at 9600, 38400 and 115200 baud respectively. The LP-UART clock rejected the low-speed test configuration, so the 1200 and 2400 runs do not establish LP-UART support at those rates. On S3, the hardware DE probe saw two edges when enabled, none when disabled and two after re-enabling, including changes to baud and line format.
 
-### Checks and footprint
+### RC1 checks and footprint
 
 - Host tests passed on macOS and Linux in plain and ASan/UBSan builds, 101 cases each. ThreadSanitizer passed 55 Exchange and 16 Server cases. The [C++17 CI checks](../ci/check_api.py) covered 18 Client buffer combinations and 16 coil list forms. Eight obsolete clamping and NaN runtime cases were retired. Smoke coverage now checks signed and float encodings against the actual register contents.
 - Each board passed 194 tests across seven PlatformIO suites, including both Exchange loopbacks, plus six Server tests with debug tracing. In the formatted Server read, the smaller of the two remaining interface stacks was 1148 bytes on S3 and 1336 on C6. With debug stacks and tracing, it was 2512 and 2772 bytes respectively.

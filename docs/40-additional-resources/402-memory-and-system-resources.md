@@ -6,6 +6,8 @@
 
 EZModbus uses static storage for its own tasks, queues and semaphores by default. Each installed UART also needs a 512-byte RX ring, a 512-byte TX ring, an event queue and driver bookkeeping. ESP-IDF allocates these separately at `begin()`. The HAL object sizes below exclude these allocations.
 
+The optional Logger allocates its queue and task on the heap. Allow for 16 messages of up to 256 bytes each and a 4096-byte stack by default, plus FreeRTOS overhead.
+
 ### Server memory
 
 A Word occupies 16 bytes on ESP32. A fixed `constexpr` table can live in flash. The Server borrows the array without copying it. The application still owns the cells and handler contexts.
@@ -14,14 +16,14 @@ For a map built during startup, `WordStore<N>` holds N entries inside the object
 
 Each interface builds its own reply on its task stack. Register handlers work directly on frame data. Bit handlers use a temporary buffer of up to 16 elements. Measure the stack high-water mark with your own handlers, particularly if they format floats or log messages. Override the [task stack sizes](401-settings-compile-flags.md) if needed.
 
-In the shared RTU/TCP suite on 2026-12-23, a 125-register read and a separate floating-point formatting handler produced the following minimum free stack sizes. These are high-water marks for the entire server-side task during one run per configuration. Your handlers and traffic can change the result.
+In the shared RTU/TCP suite on 2026-12-24, a 125-register read and a separate floating-point formatting handler produced the following minimum free stack sizes. These are high-water marks for the entire server-side task during one run per configuration. Your handlers and traffic can change the result.
 
 | Board | Debug | Stack per task | RTU free | TCP free |
 | --- | --- | ---: | ---: | ---: |
 | XIAO ESP32-S3 | off | 4096 B | 1148 B | 1148 B |
-| XIAO ESP32-S3 | on | 6144 B | 2556 B | 2512 B |
-| ESP32-C6 | off | 4096 B | 1380 B | 1336 B |
-| ESP32-C6 | on | 6144 B | 2772 B | 2776 B |
+| XIAO ESP32-S3 | on | 6144 B | 2540 B | 2400 B |
+| ESP32-C6 | off | 4096 B | 1380 B | 1352 B |
+| ESP32-C6 | on | 6144 B | 2756 B | 2792 B |
 
 ## FreeRTOS resources
 

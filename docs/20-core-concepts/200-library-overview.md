@@ -14,7 +14,7 @@ Once initialized, the library handles all the low-level details:
 
 * **Dual-Mode Transport**
     * **Modbus RTU** over RS-485 via UART, optional DE/RE control
-    * **Modbus TCP** over WiFi/Ethernet/netif (ESP32), Ethernet (Pico + CH9120)
+    * **Modbus TCP** over ESP32 Wi-Fi or Ethernet
 * **Flexible Application Layer**
     * **Client**: blocking reads and writes or asynchronous requests with a response callback
     * **Server**: typed atomic cells or handlers on a fixed register map, automatic validation and exception handling
@@ -51,7 +51,7 @@ namespace Modbus {
     enum Role;                      // CLIENT/MASTER, SERVER/SLAVE
     
     namespace Debug { /* ... */ }   // Debug logging utilities
-    class Logger;                   // Safe log sink
+    class Logger;                   // Include <utils/ModbusLogger.hpp> for direct use
 }
 
 // Frame encoding/decoding
@@ -91,4 +91,4 @@ Usually, the HAL, interface & application objects live for the whole program and
 
 * Each layer must outlive the ones using it: destroy the applications (Client, Server, Bridge) first, then the interface, then the HAL. Objects declared in this order in the same scope are destroyed in the reverse order automatically.
 * Destroy a requester after its external calls have returned. Its destructor removes queued work and waits for an active callback. A committed transmission may continue. Interface destruction joins the task and can take several seconds during TCP connection setup.
-* Never destroy an object from a callback (response, request handler, TX result or timeout), even another object's: hand the destruction over to an application task, without waiting for it. Nor while another task may still use it (e.g. sending requests).
+* Hand destruction to an application task. Never destroy components from a handler or callback.

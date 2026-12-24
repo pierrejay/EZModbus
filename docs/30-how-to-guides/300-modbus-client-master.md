@@ -68,7 +68,7 @@ The calling task sleeps on the Client’s binary semaphore. The interface owns t
 
 ## Asynchronous mode with response callback (non-blocking)
 
-The callback overload replaces the former result tracker. The interface copies the request during submission. A return value of `SUCCESS` means the request was accepted. An immediate error produces no callback.
+The interface copies the request during submission. A return value of `SUCCESS` means the request was accepted. An immediate error produces no callback.
 
 ```cpp
 auto result = client.sendRequest(request, [](Modbus::Client::Result status,
@@ -79,6 +79,8 @@ auto result = client.sendRequest(request, [](Modbus::Client::Result status,
 });
 if (result == Modbus::Client::ERR_BUSY) {
     // Defer this request until a later application cycle.
+} else if (result != Modbus::Client::SUCCESS) {
+    // Report the submission error here. No callback will follow.
 }
 ```
 
@@ -86,136 +88,25 @@ The callback runs on the interface task and can start before `sendRequest` retur
 
 ### Using user context
 
-Since we cannot use a capturing lambda, the `userCtx` parameter allows you (but is not mandatory) to pass a custom context when calling `sendRequest`, that will be handed back to you when the callback is called:
+Use a function pointer or a non-capturing lambda. Pass shared state through `userCtx`. This example stores the latest successful register value in an atomic cell.
 
 ```cpp
-// Context definition
-struct RequestContext {
-    int requestId;
-    uint32_t timestamp;
-    const char* description;
-};
+static std::atomic<uint16_t> temperature{0};
 
-// Callback definition
-void myCallback(Modbus::Client::Result result, const Modbus::Frame* response, void* userCtx) {
-    // Cast back to your specific context type
-    RequestContext* ctx = static_cast<RequestContext*>(userCtx);
-    
-    // Define the processing logic
-    // 1. Error path
-    if (result != Modbus::Client::SUCCESS) {
-        logModbusResult("Request %d failed: %s\n", 
-                 ctx->requestId, 
-                 Modbus::Client::toString(result));
-        return;
-    }
-    if (!response) return;
-    Modbus::ExceptionCode ec = response->exceptionCode;
-     // Exception response
-    if (ec != Modbus::NULL_EXCEPTION) {
-        logModbusResult("Request %d (%s): Exception = %s (RTT: %d ms)\n", 
-                 ctx->requestId, 
-                 ctx->description,
-                 Modbus::toString(ec),
-                 Modbus::TIME_MS() - ctx->timestamp);
-        return;
-      // Response with data
-    } else { 
-        uint16_t value = response->getRegister(0);
-        logModbusResult("Request %d (%s): Value = %d (RTT: %d ms)\n", 
-                 ctx->requestId, 
-                 ctx->description,
-                 value, 
-                 Modbus::TIME_MS() - ctx->timestamp);
-        return;
-    } 
+void onTemperature(Modbus::Client::Result result, const Modbus::Frame* reply, void* ctx) {
+    if (result != Modbus::Client::SUCCESS || !reply) return;
+    if (reply->exceptionCode != Modbus::NULL_EXCEPTION) return;
+    static_cast<std::atomic<uint16_t>*>(ctx)->store(reply->getRegister(0));
 }
 
-// ...usage in code
-
-Modbus::Frame request = { /* request details */ };
-
-static RequestContext ctx = {
-    .requestId = 1001,
-    .timestamp = Modbus::TIME_MS(),
-    .description = "Temperature sensor read"
-};
-
-client.sendRequest(request, myCallback, &ctx);
-```
-
-Here, we showcased an example of a simple context with a "catch-all" callback that just displays information about the original request & possible response, but it could be used to access any variable you want, or even a class instance if you need to update values or trigger actions on another component of your application.
-
-### Lambda functions vs function pointers
-
-✅ Supported - Function pointers:
-
-```cpp
-// Global/static function
-void myResponseHandler(Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-    // Handle response
+bool startRead(Modbus::Client& client, const Modbus::Frame& request) {
+    return client.sendRequest(request, onTemperature, &temperature) == Modbus::Client::SUCCESS;
 }
-client.sendRequest(request, myResponseHandler);
-
-// Non-capturing lambda (decays to function pointer)
-client.sendRequest(request, [](Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-    // Handle response
-});
-```
-
-❌ Not supported - Capturing lambdas:
-
-```cpp
-int localVar = 42;
-// This won't compile - capturing lambdas cannot convert to function pointers
-client.sendRequest(request, [localVar](Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-    // Cannot capture localVar
-});
-```
-
-✅ Alternative - Use context instead:
-
-```cpp
-static int localVar = 42;
-// Pass local data through context when calling sendRequest
-client.sendRequest(request, 
-                  [](Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-                      int* value = static_cast<int*>(ctx);
-                      // Use *value instead of captured variable
-                  }, 
-                  &localVar);
 ```
 
 ### Callback execution context & considerations
 
-* Callbacks are executed in the context of the Modbus interface's internal task, not your main application thread, so they should be kept fast and non-blocking to avoid delaying other Modbus operations. If your callback accesses shared data, ensure proper synchronization between threads. Additionally, avoid calling blocking FreeRTOS functions within callbacks as this could interfere with the lib's internal operations.
-* Non-`static` variables declared in your callbacks (even if the callbacks are `static` themselves) rely on the Modbus interface's internal task stack. Be careful with heavy internal variables & complex call paths inside the handlers, or resize the stack size in `ModbusRTU.h` / `ModbusTCP.h` (see [Settings](../40-additional-resources/401-settings-compile-flags.md#modbusrtuh) page)
-
-**Good callback practices:**
-
-```cpp
-void quickCallback(Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-    if (result != Modbus::Client::SUCCESS || !response) return;
-    if (response->exceptionCode != Modbus::NULL_EXCEPTION) return;
-    // Send the value directly to the processing task.
-    xTaskNotify(processingTask, response->getRegister(0), eSetValueWithOverwrite);
-}
-```
-
-**Operations to avoid in callbacks:**
-
-```cpp
-void problematicCallback(Modbus::Client::Result result, const Modbus::Frame* response, void* ctx) {
-    // ❌ Avoid blocking operations
-    vTaskDelay(100);  // Don't block the Modbus task
-    
-    // ❌ Avoid heavy processing
-    performComplexCalculation();  // Offload to another task
-    
-    // ❌ Avoid synchronous I/O
-    Serial.println("Response received");  // May block if buffer full
-}
-```
+Keep callbacks short. Offload logging, blocking I/O and heavy work to an application task. For callbacks with large local variables, measure the remaining stack and adjust `EZMODBUS_RTU_TASK_STACK_SIZE` or `EZMODBUS_TCP_RXTX_TASK_STACK_SIZE` in the [build settings](../40-additional-resources/401-settings-compile-flags.md).
 
 ## Important note about variable lifetime
 
@@ -236,7 +127,7 @@ For raw requests, check the [Client result](../20-core-concepts/204-error-handli
 !!! warning "RTU address 0 writes to every device on the bus"
     Both `client.write(0, ...)` and a raw write request with `slaveId = 0` broadcast on RTU. Use addresses 1–247 for individual devices. Validate any configured address before assigning it to the 8-bit `Frame::slaveId` field.
 
-RTU accepts broadcast writes only (FC05, FC06, FC15 and FC16). A broadcast waits its turn. Success means transmission finished. Devices do not reply, so there is no confirmation that any device applied the write. A raw callback receives a local acknowledgement with the request metadata and an empty payload. Reads at address zero return `ERR_INVALID_FRAME`.
+The [Modbus serial specification, §2.1](https://www.modbus.org/file/secure/modbusoverseriallegacy.pdf#page=7) reserves address 0 for broadcast writes. EZModbus supports FC05, FC06, FC15 and FC16. A broadcast waits its turn. Success means transmission finished. Devices do not reply, so there is no confirmation that any device applied the write. A raw callback receives a local acknowledgement with the request metadata and an empty payload. Reads at address zero return `ERR_INVALID_FRAME`.
 
 On TCP, Unit ID 0 is addressed. Reads and writes wait for a reply or an exception. For a direct TCP device, the [Modbus TCP guide, p. 23](https://www.modbus.org/docs/Modbus_Messaging_Implementation_Guide_V1_0b.pdf#page=23) recommends 255 and also accepts 0. Check the routing rules of third-party gateways before writing to zero. The [EZModbus Bridge](302-modbus-bridge.md#bridge-configuration) refuses to convert a TCP request to a serial broadcast.
 

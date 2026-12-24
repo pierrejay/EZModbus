@@ -75,7 +75,7 @@ The types used for arguments are the same as the `packXXX()` methods.
 // From initializer list, in place
 Modbus::Frame request = {
     .type = Modbus::REQUEST,
-    .fc = Modbus::WRITE_REGISTER,
+    .fc = Modbus::WRITE_MULTIPLE_REGISTERS,
     .slaveId = 1,
     .regAddress = 100,
     .regCount = 4,
@@ -84,20 +84,18 @@ Modbus::Frame request = {
 
 // From a vector, in place
 std::vector<bool> coils = {true, false, true, true, false};
-Modbus::Frame request = {
+Modbus::Frame coilRequest = {
     .type = Modbus::REQUEST,
     .fc = Modbus::WRITE_MULTIPLE_COILS,
     .slaveId = 1,
     .regAddress = 20,
-    .regCount = coils.size(),
+    .regCount = static_cast<uint16_t>(coils.size()),
     .data = Modbus::packCoils(coils)
 };
 
 // From a buffer, after init
 uint16_t values[10] = {100, 101, 102, 103, 104, 105, 106, 107, 108, 109};
-Modbus::Frame request;
 if (!request.setRegisters(values, 10)) return;
-...
 ```
 
 Check each setter before sending. A whole-buffer setter updates `regCount`. An empty vector or list clears it. A zero-length pointer call fails and leaves the previous payload intact. Writes at an offset leave the count unchanged.
@@ -159,27 +157,16 @@ bool buffer[10];
 size_t copied = coilResponse.getCoils(buffer, (sizeof(buffer) / sizeof(buffer[0])));
 ```
 
-!!! note
-    Technically, for registers it is possible to read/write the `data` field directly since they are not packed, but using those methods for both registers & coils will guarantee 100% validity of the data stored in the `Frame`, so they are recommended in all cases.
+## Frame data conversion
 
-## Frame data conversion (since v1.1.5)
-
-In addition to the raw register manipulation methods described above, EZModbus now provides high-level data conversion utilities that handle endianness and multi-word data types transparently. These are the **recommended** approach for working with complex data types.
-
-### Overview
-
-The conversion API allows you to work directly with common data types (`float`, `uint32_t`, `int32_t`, `uint16_t`, `int16_t`) without manually handling byte ordering or register splitting. This is especially useful when communicating with devices that store data in different endianness formats.
+Use typed setters and getters with the byte order in the device documentation. A setter returns the number of registers written, or zero on failure.
 
 ```cpp
-// Before: Manual approach with raw registers
-uint16_t buffer[2];
-ModbusCodec::floatToRegisters(123.45f, buffer);  // Legacy approach
-if (!frame.setRegisters(buffer, 2)) return;
-
-// After: Direct conversion with endianness control
-frame.clearData();  // Always clear before building a new frame
-frame.setFloat(123.45f, 0, Modbus::ByteOrder::CDAB);  // New approach since v1.1.5
+Modbus::Frame frame;
+if (frame.setFloat(123.45f, 0, Modbus::ByteOrder::CDAB) != 2) return;
 ```
+
+For a two-register Word handler, `ModbusCodec::floatToRegisters(value, out)` writes directly to the handler buffer. `ModbusCodec::registersToFloat(in)` reads it. Both use `ABCD`.
 
 ### Supported data types
 
@@ -214,7 +201,7 @@ namespace Modbus {
         // 32-bit (2 registers) - 4 bytes stored across 2 Modbus registers
         ABCD,        // Modbus: Reg0=[A][B] Reg1=[C][D] - big endian storage (default)
         CDAB,        // Modbus: Reg0=[C][D] Reg1=[A][B] - word swap (very common)
-        BADC,        // Modbus: Reg0=[B][A] Reg1=[D][C] - byte + word swap
+        BADC,        // Modbus: Reg0=[B][A] Reg1=[D][C] - byte swap within each word
         DCBA         // Modbus: Reg0=[D][C] Reg1=[B][A] - little endian storage
     };
 }

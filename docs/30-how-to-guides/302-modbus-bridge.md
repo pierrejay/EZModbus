@@ -22,7 +22,7 @@ The Bridge requires interfaces with complementary roles:
 
 The Bridge reserves the responder before starting either interface. An existing TCP responder or a busy callback registry prevents startup. If initialization fails, the Bridge releases its reservation. Interfaces that already started keep running. Retry `begin()` from the application task once the conflict is resolved.
 
-Until startup completes, the Bridge answers unicast requests with `SLAVE_DEVICE_BUSY` and ignores broadcasts.
+During startup the Bridge can return `SLAVE_DEVICE_BUSY` for routable unicast requests. It ignores broadcasts until ready.
 
 ## Implementation example
 
@@ -36,15 +36,11 @@ ModbusHAL::TCP  tcpServer(PORT);
 ModbusInterface::RTU rtuIface(uart, Modbus::CLIENT);  // RTU as master
 ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);  // TCP as slave
 
-// Initialize physical interfaces
-uart.begin();
-tcpServer.begin();
-
-// Create and initialize bridge
 Modbus::Bridge bridge(rtuIface, tcpIface);
-if (bridge.begin() != Modbus::Bridge::SUCCESS) {
-    // Handle a registration conflict or an interface startup error.
-    return;
+
+bool startBridge() {
+    return uart.begin() == ESP_OK && tcpServer.begin() &&
+           bridge.begin() == Modbus::Bridge::SUCCESS;
 }
 ```
 
@@ -85,7 +81,7 @@ The Bridge answers on behalf of the device behind it when that device can't, as 
 * `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` (0x0B) if the device misses the downstream interface’s response deadline (1 second after transmission by default), returns an inconsistent read quantity or write echo, or the downstream TCP connection drops after transmission
 * `GATEWAY_PATH_UNAVAILABLE` (0x0A) if the request can't be forwarded at all (e.g. Unit ID above 247 towards RTU)
 
-Set the response deadline on the downstream interface. This replaces the former third Bridge argument.
+Set the response deadline on the downstream interface.
 
 ```cpp
 ModbusInterface::RTU rtuIface(uart, Modbus::MASTER, 500);

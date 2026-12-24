@@ -26,8 +26,6 @@ A TCP server interface accepts all Unit IDs. Only one Server or Bridge can regis
 
 ### Server: single server shared by multiple interfaces
 
-**✅ Fully supported since v1.1.6**
-
 A single server instance can accept multiple interfaces simultaneously, allowing the same register map to be accessible through different protocols:
 
 ```cpp
@@ -53,10 +51,11 @@ ModbusInterface::RTU rtuIface(uart, Modbus::MASTER);
 Modbus::Client temperatureClient(rtuIface);
 Modbus::Client controlClient(rtuIface);
 
-// Initialize everything
-uart.begin();
-temperatureClient.begin();
-controlClient.begin();
+bool startClients() {
+    return uart.begin() == ESP_OK &&
+           temperatureClient.begin() == Modbus::Client::SUCCESS &&
+           controlClient.begin() == Modbus::Client::SUCCESS;
+}
 ```
 
 !!! note

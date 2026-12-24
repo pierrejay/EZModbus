@@ -1,10 +1,10 @@
 # Error handling
 
-EZModbus provides comprehensive error handling through a structured `Result` enumeration system. Each component in the library has its own dedicated `Result` type, serving as a clear indicator of operation status. Errors are not only detected but also clearly communicated throughout the entire stack (most public methods in EZModbus use this return type).
+Check each call against its own success value. The application and interface classes return `SUCCESS`, UART initialization returns `ESP_OK` and TCP initialization returns `true`. With GCC or Clang, enable `-Werror=unused-result` to catch ignored `[[nodiscard]]` results at build time.
 
 ## Client results
 
-For `read()` and `write()`, check for `ERR_EXCEPTION` before handling local or transport failures. The optional exception output contains the device or gateway code only for that result. A failed read leaves the destination untouched. See the [migration example](../10-getting-started/103-migration.md#check-client-helpers-first).
+For `read()` and `write()`, check for `ERR_EXCEPTION` before handling local or transport failures. The optional exception output contains the device or gateway code only for that result. A failed read leaves the destination untouched.
 
 Raw `sendRequest()` and response callbacks deliver a valid exception frame with `SUCCESS`. Inspect `response.exceptionCode` before using its data. A broadcast write has no acknowledgement from a device.
 
@@ -21,15 +21,9 @@ Raw `sendRequest()` and response callbacks deliver a valid exception frame with 
 | `ERR_INVALID_RESPONSE` | Inconsistent quantity or write echo |
 | `ERR_NOT_INITIALIZED`, `ERR_INIT_FAILED` | Check role and initialization |
 
-## Simplified error checking
+## Checking a raw response
 
-The `Result` system is designed for straightforward error handling:
-
-* All success codes are `0` (`SUCCESS`)
-* `Modbus::Client::PENDING` can initialize application state while awaiting a callback.
-* All other codes represent errors
-
-This simplifies conditional checks in your code:
+`Modbus::Client::PENDING` can mark application state while awaiting a callback. Check the final result before inspecting the response.
 
 ```cpp
 auto result = client.sendRequest(request, response);
@@ -54,8 +48,6 @@ if (response.exceptionCode != Modbus::NULL_EXCEPTION) {
     auto clientInitRes = client.begin();
     if (clientInitRes != Modbus::Client::SUCCESS) {
         Serial.printf("Failed to initialize Modbus client: %s\n", Modbus::Client::toString(clientInitRes));
-        while (1) { delay(1000) }; // Halt
+        while (true) delay(1000);
     }
     ```
-
-    This approach significantly simplifies troubleshooting when issues arise without burdening the code with unnecessary complexity or overhead.
