@@ -207,7 +207,7 @@ namespace ModbusHAL {
 
 **For custom transports.** Since 2.0.0, server receive callbacks carry an `exchangeId`. Pass it through `notifyCallbacks(frame, exchangeId)` and return it with the reply in `sendFrame()`.
 
-In V3, `sendFrame(response, exchangeId)` takes ownership of the encoded bytes. The caller can reuse the Frame immediately. Success means queued. The interface reports subsequent wire failures through diagnostics. An `ERR_INVALID_FRAME` result may mean the interface queued `SLAVE_DEVICE_FAILURE` instead. Do not retry the reply.
+`sendFrame(response, exchangeId)` encodes the response before returning. The caller can reuse the Frame immediately. `SUCCESS` means queued for transmission. Later wire failures appear in transport diagnostics. An error queues nothing. On `ERR_INVALID_FRAME`, discard the reply. TCP releases the transaction immediately.
 
 On the master side, the shared request queue replaces `claimExchange()`, `release()` and `abortCurrentTransaction()`. Implement `getRxTxTaskHandle()` and `wakeExchange()` so the interface task can service the queue on submission, transmission, reception and timeout.
 

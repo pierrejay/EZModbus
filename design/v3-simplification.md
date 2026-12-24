@@ -45,11 +45,11 @@ The V2 Bridge used TX completion for downstream requests. The current [Bridge](.
 
 - Keep `sendFrame(const Frame& response, uint32_t exchangeId)` with a mandatory ID. Success means acceptance and ownership of encoded bytes. The caller can immediately reuse its Frame. Later wire failures remain transport diagnostics.
 - Remove `TxResultCallback`, `waitTxCallbackDone()`, pending and running contexts, and redundant role/type checks after encoding. Preserve Client response callbacks, receive callbacks and Exchange completion. Custom interfaces must update their override. Check known users that depend on physical TX completion, particularly before changing baud.
-- Preserve the fallback contract. `ERR_INVALID_FRAME` reports failure to encode the requested reply. A replacement `SLAVE_DEVICE_FAILURE` may already be queued and the TCP transaction consumed. Never infer permission to retry from this result.
+- Reject unencodable replies without transmitting anything. Close the TCP transaction immediately. Server converts invalid handler results to `SLAVE_DEVICE_FAILURE` before submission.
 
 Keep RTU master cleanup local to its task and server buffer release under the TX mutex. Exercise a Bridge reply concurrent with buffer release. Distinguish a full slot from a failed try-lock. Keep TCP socket I/O outside the mutex and preserve reply ordering, revocation and connection identity.
 
-Replace callback-only tests with assertions on rejection, byte ownership, fallback versus outright rejection, full queues, duplicate replies, invalid IDs, failed sends, socket reuse and destruction with pending replies.
+Replace callback-only tests with assertions on rejection, byte ownership, silence after rejection and immediate recovery, full queues, duplicate replies, invalid IDs, failed sends, socket reuse and destruction with pending replies.
 
 ## 3. Client helpers
 

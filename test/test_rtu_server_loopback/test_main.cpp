@@ -363,6 +363,8 @@ struct MalformedRtuCase {
 };
 
 static const MalformedRtuCase MALFORMED_RTU_CASES[] = {
+    { "zero function",             1, {0x00, 0x00}, 2, 0, 0 },
+    { "zero exception function",   1, {0x80, 0x01}, 2, 0, 0 },
     { "unsupported FC 0x2B",        1, {0x2B, 0x0E, 0x01, 0x00}, 4,                          0xAB, 0x01 },
     { "request FC with bit 7 set",  1, {0x83, 0x00, 0x00, 0x00, 0x01}, 5,                    0x83, 0x01 },
     { "request FC 0x83, 2-byte PDU", 1, {0x83, 0x00}, 2,                                   0x83, 0x01 },
@@ -413,15 +415,12 @@ void test_malformed_requests_exceptions() {
     }
 }
 
-// When the application's response can't be encoded, the slave must answer
-// SLAVE_DEVICE_FAILURE instead of staying silent. An extra callback on the interface
-// answers requests to slave ID 9 (no Server uses it) with an unencodable response.
-void test_unencodable_response_exception() {
-    Modbus::Logger::logln("\nTEST_UNENCODABLE_RESPONSE_EXCEPTION");
+// Invalid responses stay off the wire. The next valid reply owns the TX buffer.
+void test_unencodable_response_is_silent() {
+    Modbus::Logger::logln("\nTEST_UNENCODABLE_RESPONSE_IS_SILENT");
 
     using Interface = ModbusInterface::IInterface;
     static std::atomic<Interface::Result> queued, duplicate;
-    queued = duplicate = Interface::NODATA;
     static bool callbackSet = false;
     if (!callbackSet) {
         const auto result = rtu.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void* /*ctx*/) {
@@ -432,40 +431,45 @@ void test_unencodable_response_exception() {
             response.fc = request.fc;
             response.slaveId = request.slaveId;
             response.regAddress = request.regAddress;
-            response.regCount = 0; // Invalid: can't be encoded
-            queued = rtu.sendFrame(response, exchangeId);
-            // The same task drains TX after this callback. A second, valid
-            // reply must leave the already queued exception intact.
-            response.regCount = 1;
+            response.regCount = request.regAddress == 0 ? 0 : 1;
             response.data[0] = 0xA55A;
-            duplicate = rtu.sendFrame(response, exchangeId);
+            queued = rtu.sendFrame(response, exchangeId);
+            if (response.regCount) {
+                response.data[0] = 0;
+                duplicate = rtu.sendFrame(response, exchangeId);
+            }
         }, nullptr);
         TEST_ASSERT_EQUAL(Interface::SUCCESS, result);
         callbackSet = true;
     }
 
-    uint8_t raw[8] = { 9, 0x03, 0x00, 0x00, 0x00, 0x01 };
-    uint16_t crc = rtuCrc(raw, 6);
-    raw[6] = crc & 0xFF;
-    raw[7] = crc >> 8;
-    agent.clear();
-    agent.send(Modbus::ByteBuffer(static_cast<const uint8_t*>(raw), sizeof(raw)));
-
-    Bytes resp;
-    uint32_t t0 = millis();
-    while (millis() - t0 < 1000) {
-        agent.poll();
-        if (agent.hasData()) { resp = agent.fetch(); break; }
-        vTaskDelay(pdMS_TO_TICKS(1));
+    for (uint8_t addr : {0, 1}) {
+        queued = duplicate = Interface::NODATA;
+        uint8_t raw[8] = { 9, 0x03, 0, addr, 0, 1 };
+        const uint16_t crc = rtuCrc(raw, 6);
+        raw[6] = crc & 0xFF;
+        raw[7] = crc >> 8;
+        agent.clear();
+        agent.send(Modbus::ByteBuffer(static_cast<const uint8_t*>(raw), sizeof(raw)));
+        Bytes resp;
+        uint32_t t0 = millis();
+        while (millis() - t0 < (addr ? 1000 : 200)) {
+            agent.poll();
+            if (agent.hasData()) { resp = agent.fetch(); break; }
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+        TEST_ASSERT_START();
+        if (!addr) {
+            TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
+            TEST_ASSERT_EQUAL(0, resp.size());
+        } else {
+            TEST_ASSERT_EQUAL(Interface::SUCCESS, queued.load());
+            TEST_ASSERT_EQUAL(Interface::ERR_BUSY, duplicate.load());
+            TEST_ASSERT_EQUAL(7, resp.size());
+            TEST_ASSERT_EQUAL_HEX8(0xA5, resp[3]);
+            TEST_ASSERT_EQUAL_HEX8(0x5A, resp[4]);
+        }
     }
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL_MESSAGE(5, resp.size(), "no exception for an unencodable response");
-    TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
-    TEST_ASSERT_EQUAL(Interface::ERR_BUSY, duplicate.load());
-    TEST_ASSERT_EQUAL_HEX8(9, resp[0]);
-    TEST_ASSERT_EQUAL_HEX8(0x83, resp[1]);
-    TEST_ASSERT_EQUAL_HEX8_MESSAGE(Modbus::SLAVE_DEVICE_FAILURE, resp[2], "unexpected exception code");
 }
 
 // A frame longer than the RX buffer (256 bytes) is dropped whole: none of its bytes
@@ -527,7 +531,7 @@ void setup() {
     RUN_TEST(address_boundaries);
     RUN_TEST(test_float_conversion_utils);
     RUN_TEST(test_malformed_requests_exceptions);
-    RUN_TEST(test_unencodable_response_exception);
+    RUN_TEST(test_unencodable_response_is_silent);
     RUN_TEST(test_oversized_frame_recovery);
     RUN_TEST(test_runtime_set_slave_id);
     UNITY_END();

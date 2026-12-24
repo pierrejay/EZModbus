@@ -99,6 +99,26 @@ Frame request(FunctionCode fc, uint16_t start, uint16_t count) {
     return f;
 }
 
+void invalid_handler_results_become_device_failure() {
+    const Word word{HOLDING_REGISTER, 0, 1, [](const Word&, uint16_t* out, const RequestInfo& req) {
+        out[0] = 123;
+        return static_cast<ExceptionCode>(req.slaveId == 1 ? 9 : 256);
+    }};
+    Frame f = request(READ_HOLDING_REGISTERS, 0, 1), reply;
+    for (uint8_t id : {1, 2}) {
+        f.slaveId = id;
+        detail::dispatch({&word, 1}, f, reply);
+        TEST_ASSERT_EQUAL(SLAVE_DEVICE_FAILURE, reply.exceptionCode);
+        TEST_ASSERT_EQUAL(0, reply.data[0]);
+        TEST_ASSERT_EQUAL(ModbusCodec::SUCCESS, ModbusCodec::isValidFrame(reply));
+    }
+    reply.exceptionCode = static_cast<ExceptionCode>(257);
+    TEST_ASSERT_EQUAL(ModbusCodec::ERR_INVALID_EXCEPTION, ModbusCodec::isValidFrame(reply));
+    reply.exceptionCode = ILLEGAL_FUNCTION;
+    reply.fc = static_cast<FunctionCode>(259);
+    TEST_ASSERT_EQUAL(ModbusCodec::ERR_INVALID_FC, ModbusCodec::isValidFrame(reply));
+}
+
 struct Trace {
     RequestInfo first{}, last{};
     unsigned calls = 0;
@@ -566,6 +586,7 @@ void simultaneous_interfaces_serialize_their_handlers() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(validate_table_rules);
+    RUN_TEST(invalid_handler_results_become_device_failure);
     RUN_TEST(typed_cells_keep_registers_and_bits_separate);
     RUN_TEST(both_stores_freeze_the_same_table);
     RUN_TEST(overlaps_fail_at_freeze_in_both_stores);

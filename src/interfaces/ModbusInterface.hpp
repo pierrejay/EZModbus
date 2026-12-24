@@ -125,8 +125,8 @@ namespace ModbusInterface {
          */
         virtual Result begin() = 0;
 
-        // The interface owns the encoded reply on return. ERR_INVALID_FRAME can
-        // also mean a fallback exception was queued. Never retry that exchange.
+        // SUCCESS queues the encoded reply. Errors queue nothing. An invalid
+        // reply ends the TCP transaction. The caller may reuse frame on return.
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
 
         /* @brief Check if the interface is ready to transmit a frame

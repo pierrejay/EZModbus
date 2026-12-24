@@ -156,13 +156,10 @@ TCP::Result TCP::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) {
     if (_txCount >= TX_SLOTS) return Error(ERR_BUSY, "TX already in progress");
 
     auto& slot = _txSlots[(_txHead + _txCount) % TX_SLOTS];
-    const bool fallback = ModbusCodec::TCP::encode(frame, slot.bytes, txn->tid) != ModbusCodec::SUCCESS;
-    if (fallback) {
+    if (ModbusCodec::TCP::encode(frame, slot.bytes, txn->tid) != ModbusCodec::SUCCESS) {
         slot.bytes.clear();
-        if (!ModbusCodec::TCP::buildException(txn->tid, frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, slot.bytes)) {
-            slot.bytes.clear();
-            return Error(ERR_INVALID_FRAME, "encoding failed");
-        }
+        txn->clear(); // Release this connection immediately, even when no reply is queued.
+        return Error(ERR_INVALID_FRAME, "encoding failed");
     }
 
     slot.ctx = {txn->socketNum, exchangeId, txn->connId};
@@ -170,7 +167,7 @@ TCP::Result TCP::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) {
     txn->revoke();
     txn->responseQueued = true;
     wakeExchange();
-    return fallback ? Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE") : Success();
+    return Success();
 }
 
 /* @brief Check if the interface is ready to accept a new outgoing frame.

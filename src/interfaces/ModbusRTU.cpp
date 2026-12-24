@@ -113,21 +113,16 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t /*exchangeId*/) 
     if (!_isInitialized) return Error(ERR_NOT_INITIALIZED);
     if (!_txBuffer.empty()) return Error(ERR_BUSY, "TX already in progress");
 
-    const bool fallback = ModbusCodec::RTU::encode(frame, _txBuffer) != ModbusCodec::SUCCESS;
-    if (fallback) {
+    if (ModbusCodec::RTU::encode(frame, _txBuffer) != ModbusCodec::SUCCESS) {
         _txBuffer.clear();
-        if (Modbus::isBroadcastId(frame.slaveId) ||
-            !ModbusCodec::RTU::buildException(frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, _txBuffer)) {
-            _txBuffer.clear();
-            return Error(ERR_INVALID_FRAME, "encoding failed");
-        }
+        return Error(ERR_INVALID_FRAME, "encoding failed");
     }
 
     if (!postTaskEvent(TASK_TX_REQUEST)) {
         _txBuffer.clear();
         return Error(ERR_BUSY, "UART event queue full");
     }
-    return fallback ? Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE") : Success();
+    return Success();
 }
 
 /* @brief Check if the interface is ready

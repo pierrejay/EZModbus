@@ -2029,6 +2029,8 @@ struct MalformedCase {
 };
 
 static const MalformedCase MALFORMED_CASES[] = {
+    { "zero function",             TEST_SLAVE_ID, {0x00, 0x00}, 2, 0, 0 },
+    { "zero exception function",   TEST_SLAVE_ID, {0x80, 0x01}, 2, 0, 0 },
     { "unsupported FC 0x2B",        TEST_SLAVE_ID, {0x2B, 0x0E, 0x01, 0x00}, 4,                          0xAB, 0x01 },
     { "request FC with bit 7 set",  TEST_SLAVE_ID, {0x83, 0x00, 0x00, 0x00, 0x01}, 5,                    0x83, 0x01 },
     { "request FC 0x83, 2-byte PDU", TEST_SLAVE_ID, {0x83, 0x00}, 2,                                   0x83, 0x01 },
@@ -2106,13 +2108,10 @@ static void beginIsolatedServer(void (*app)(const Modbus::Frame& request, uint32
     initialized = true;
 }
 
-// Regression: when the application's response couldn't be encoded, nothing was sent and
-// the TCP transaction stayed open: the client got no answer and every other request got
-// SLAVE_DEVICE_BUSY until the 5 s safety timeout. The server must answer SLAVE_DEVICE_FAILURE.
-// The application answers with an unencodable response (register count 0).
-void test_server_unencodable_response_exception() {
+// Reject a bad reply without blocking the next transaction on the same connection.
+void test_server_unencodable_response_is_silent() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_EXCEPTION");
+    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_IS_SILENT");
 
     using Interface = ModbusInterface::IInterface;
     static std::atomic<Interface::Result> queued;
@@ -2124,7 +2123,8 @@ void test_server_unencodable_response_exception() {
         response.fc = request.fc;
         response.slaveId = request.slaveId;
         response.regAddress = request.regAddress;
-        response.regCount = 0; // Invalid: can't be encoded
+        response.regCount = request.regAddress == 0 ? 0 : 1;
+        response.data[0] = 0xA55A;
         queued = isolatedServerIf.sendFrame(response, exchangeId);
         duplicate = isolatedServerIf.sendFrame(response, exchangeId);
     });
@@ -2135,27 +2135,26 @@ void test_server_unencodable_response_exception() {
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
     TEST_ASSERT_TRUE_MESSAGE(sock >= 0, "raw connect to server failed");
 
-    // Two requests in a row: the second one must not get SLAVE_DEVICE_BUSY
-    for (uint16_t tid = 0x0E11; tid <= 0x0E12; tid++) {
-        queued = duplicate = Interface::NODATA;
-        uint8_t req[RAW_READ_HR_REQ_SIZE];
-        rawBuildReadHrRequest(req, tid, 0);
-        TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
-        uint8_t resp[9];
-        size_t got = rawRecvExact(sock, resp, sizeof(resp));
+    queued = duplicate = Interface::NODATA;
+    uint8_t req[RAW_READ_HR_REQ_SIZE], resp[RAW_READ_HR_RESP_SIZE];
+    rawBuildReadHrRequest(req, 0x0E11, 0);
+    TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
+    vTaskDelay(pdMS_TO_TICKS(200));
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
+    TEST_ASSERT_EQUAL(Interface::ERR_SEND_FAILED, duplicate.load());
+    TEST_ASSERT_TRUE(::recv(sock, resp, sizeof(resp), MSG_DONTWAIT) < 0);
 
-        TEST_ASSERT_START();
-        TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "no exception for an unencodable response");
-        TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
-        TEST_ASSERT_EQUAL(Interface::ERR_SEND_FAILED, duplicate.load());
-        TEST_ASSERT_EQUAL_HEX16(tid, rawTid(resp));
-        TEST_ASSERT_EQUAL_HEX8(TEST_SLAVE_ID, resp[6]);
-        TEST_ASSERT_EQUAL_HEX8(0x83, resp[7]);
-        TEST_ASSERT_EQUAL_HEX8_MESSAGE(Modbus::SLAVE_DEVICE_FAILURE, resp[8], "unexpected exception code");
-    }
+    rawBuildReadHrRequest(req, 0x0E12, 1);
+    TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
+    TEST_ASSERT_EQUAL(sizeof(resp), rawRecvExact(sock, resp, sizeof(resp)));
+    TEST_ASSERT_EQUAL(Interface::SUCCESS, queued.load());
+    TEST_ASSERT_EQUAL_HEX16(0x0E12, rawTid(resp));
+    TEST_ASSERT_EQUAL_HEX8(0xA5, resp[9]);
+    TEST_ASSERT_EQUAL_HEX8(0x5A, resp[10]);
     ::close(sock);
 
-    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_EXCEPTION - OK");
+    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_IS_SILENT - OK");
     Modbus::Logger::logln();
 }
 
@@ -4082,7 +4081,7 @@ void setup() {
     RUN_TEST(test_server_unit_id_255);
     RUN_TEST(test_server_unit_id_0);
     RUN_TEST(test_server_malformed_requests_exceptions);
-    RUN_TEST(test_server_unencodable_response_exception);
+    RUN_TEST(test_server_unencodable_response_is_silent);
     RUN_TEST(test_server_unanswered_unit_id_0_ends_transaction);
     RUN_TEST(test_server_response_not_sent_to_reused_socket);
     RUN_TEST(test_server_safety_timeout_spares_queued_response);

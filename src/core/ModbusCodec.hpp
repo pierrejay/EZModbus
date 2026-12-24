@@ -209,17 +209,17 @@ namespace ModbusCodec {
         // An exception response only carries the function code & the exception code:
         // it may answer a function code we don't support (ILLEGAL_FUNCTION)
         if (frame.type == Modbus::RESPONSE && frame.exceptionCode != Modbus::NULL_EXCEPTION) {
-            if ((uint8_t)frame.fc == 0 || ((uint8_t)frame.fc & 0x80)) return Error(ERR_INVALID_FC);
-            if (!isValidExceptionCode((uint8_t)frame.exceptionCode, frame.type)) return Error(ERR_INVALID_EXCEPTION);
+            if (frame.fc <= 0 || frame.fc >= 0x80) return Error(ERR_INVALID_FC);
+            if (!Modbus::isValid(frame.exceptionCode)) return Error(ERR_INVALID_EXCEPTION);
             if (!isValidSlaveId((uint8_t)frame.slaveId, (uint8_t)frame.fc, frame.type, extendedSlaveId)) {
                 return Error(ERR_INVALID_SLAVEID);
             }
             return Success();
         }
-        if (!isValidFunctionCode((uint8_t)frame.fc)) {
+        if (!Modbus::isValid(frame.fc)) {
             return Error(ERR_INVALID_FC);
         }
-        if (!isValidExceptionCode((uint8_t)frame.exceptionCode, frame.type)) {
+        if (frame.exceptionCode != Modbus::NULL_EXCEPTION) {
             return Error(ERR_INVALID_EXCEPTION);
         }
         if (!isValidSlaveId((uint8_t)frame.slaveId, (uint8_t)frame.fc, frame.type, extendedSlaveId)) {
@@ -249,6 +249,8 @@ namespace ModbusCodec {
      * @return true if the decode error calls for an exception, false otherwise (no answer)
      */
     inline bool makeRejectedRequest(Result decodeResult, uint8_t slaveId, uint8_t rawFc, Modbus::Frame& frame) {
+        // A zero base function cannot be represented in an exception response.
+        if ((rawFc & 0x7F) == 0) return false;
         Modbus::ExceptionCode ec;
         switch (decodeResult) {
             case ERR_INVALID_FC:
@@ -921,33 +923,6 @@ public:
         frameWithoutCRC.push_back((crc >> 8) & 0xFF);  // CRC High byte second
     }
 
-    /* @brief Build a minimal Modbus-RTU exception frame (5 bytes) into a ByteBuffer.
-     * @param slaveId  The slave address.
-     * @param fc       The original function code.
-     * @param ec       The exception code (e.g. Modbus::SLAVE_DEVICE_BUSY).
-     * @param bytes    Destination buffer (capacity ≥ EXCEPTION_FRAME_SIZE).
-     * @return true on success, false if capacity is insufficient.
-     */
-    static inline bool buildException(uint8_t slaveId,
-                                      Modbus::FunctionCode fc,
-                                      Modbus::ExceptionCode ec,
-                                      ByteBuffer& bytes)
-    {
-        if (bytes.capacity() < EXCEPTION_FRAME_SIZE) return false;
-
-        bytes.clear();
-        bytes.push_back(slaveId);
-        bytes.push_back(static_cast<uint8_t>(fc) | 0x80); // FC | 0x80
-        bytes.push_back(static_cast<uint8_t>(ec));
-
-        // Append CRC (adds two bytes)
-        appendCRC(bytes);
-
-        return bytes.size() == EXCEPTION_FRAME_SIZE;
-    }
-
-    static constexpr size_t EXCEPTION_FRAME_SIZE = 5;
-    
 }; // class RTU
 
 class TCP {
@@ -1069,7 +1044,7 @@ public:
      * @param fc            Original function code.
      * @param ec            Exception code.
      * @param bytes         Destination buffer (capacity ≥ EXCEPTION_FRAME_SIZE).
-     * @return true on success, false if capacity is insufficient.
+     * @return true on success, false for an invalid function, exception or insufficient capacity.
      */
     static inline bool buildException(uint16_t transactionId,
                                       uint8_t  unitId,
@@ -1077,7 +1052,8 @@ public:
                                       Modbus::ExceptionCode  ec,
                                       ByteBuffer& bytes)
     {
-        if (bytes.capacity() < EXCEPTION_FRAME_SIZE) return false;
+        if (bytes.capacity() < EXCEPTION_FRAME_SIZE || fc <= 0 || fc >= 0x80 ||
+            ec == Modbus::NULL_EXCEPTION || !Modbus::isValid(ec)) return false;
 
         bytes.clear();
         bytes.resize(EXCEPTION_FRAME_SIZE); // ensure space and size

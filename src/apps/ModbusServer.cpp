@@ -84,6 +84,8 @@ inline void dispatch(WordTable table, const Frame& request, Frame& response,
     response.regCount = request.regCount;
     response.clearData(false);
     response.exceptionCode = execute(table, request, response, rejectUndefined, broadcast);
+    // Validate the full handler result before it can narrow to a wire byte.
+    if (!isValid(response.exceptionCode)) response.exceptionCode = SLAVE_DEVICE_FAILURE;
     if (response.exceptionCode != NULL_EXCEPTION) response.clearData(false);
 }
 
