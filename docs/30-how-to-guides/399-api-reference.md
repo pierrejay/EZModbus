@@ -195,7 +195,6 @@ namespace ModbusHAL {
         size_t getActiveSocketCount();
         bool isServerRunning() const;
         bool isClientConnected();
-        bool isReady();
         CfgMode getMode() const;
     };
 }
@@ -244,7 +243,6 @@ namespace ModbusInterface {
         virtual Result begin() = 0;
         // Server replies use the exchange ID received with the request.
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
-        virtual bool isReady() = 0;
         // Initiator requests enter the shared queue via Client or Bridge.
         virtual TaskHandle_t getRxTxTaskHandle();
         virtual Modbus::RequestToken watchExchange(uint32_t id);
@@ -270,7 +268,6 @@ namespace ModbusInterface {
         Result begin() override;
         Result setSilenceTimeMs(uint32_t silenceTimeMs);
         Result setSilenceTimeBaud();
-        bool isReady() override;
     };
 }
 ```
@@ -286,7 +283,6 @@ namespace ModbusInterface {
         ~TCP() override;
 
         Result begin() override;
-        bool isReady() override;
     };
 }
 ```
@@ -314,7 +310,6 @@ namespace Modbus {
         ~Client();
 
         Result begin();
-        bool isReady();
 
         // Blocking request. timeoutMs includes queueing and connection setup.
         Result sendRequest(const Modbus::Frame& request, Modbus::Frame& response);
@@ -373,7 +368,6 @@ namespace Modbus {
                uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
 
         [[nodiscard]] Result begin();
-        bool isBusy();
         uint8_t getSlaveId() const;
         bool setSlaveId(uint32_t id);
         static constexpr const char* toString(Result result);

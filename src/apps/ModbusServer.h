@@ -94,7 +94,6 @@ public:
 
     // Configure the map and start the server from one application task.
     [[nodiscard]] Result begin();
-    bool isBusy();
     uint8_t getSlaveId() const { return slaveId.load(); }
     // Waits for current handlers. Never call from a handler on this server.
     bool setSlaveId(uint32_t id);

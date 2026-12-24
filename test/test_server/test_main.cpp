@@ -358,7 +358,6 @@ struct FakeInterface : ModbusInterface::IInterface {
         if (duringBegin) duringBegin();
         return fail ? ERR_INIT_FAILED : SUCCESS;
     }
-    bool isReady() override { return true; }
     bool isExchangeOpen(uint32_t) override { return open; }
     Result sendFrame(const Frame& frame, uint32_t id) override {
         reply = frame;
@@ -528,12 +527,10 @@ void busy_server_filters_addresses_before_answering() {
         gate.entered = gate.release = false;
         FakeInterface tcp(true), rtu;
         Server server({&tcp, &rtu}, map, 7, true, timeout);
-        TEST_ASSERT_TRUE(server.isBusy());
         TEST_ASSERT_TRUE(server.begin() == Server::SUCCESS);
         auto f = request(READ_INPUT_REGISTERS, 0, 1);
         std::thread holder([&] { tcp.notifyCallbacks(f, 1); });
         while (!gate.entered) std::this_thread::yield();
-        const bool busy = server.isBusy();
         rtu.notifyCallbacks(f, 2);
         f.slaveId = 8;
         rtu.notifyCallbacks(f, 3);
@@ -542,8 +539,6 @@ void busy_server_filters_addresses_before_answering() {
         rtu.notifyCallbacks(f, 4);
         gate.release = true;
         holder.join();
-        TEST_ASSERT_TRUE(busy);
-        TEST_ASSERT_FALSE(server.isBusy());
         TEST_ASSERT_EQUAL(1, rtu.transmissions);
         TEST_ASSERT_EQUAL(2, rtu.lastId);
         TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, rtu.reply.exceptionCode);

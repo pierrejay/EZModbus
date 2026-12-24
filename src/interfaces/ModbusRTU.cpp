@@ -125,16 +125,6 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t /*exchangeId*/) 
     return Success();
 }
 
-/* @brief Check if the interface is ready
- * @return True if the interface is ready to accept a new outgoing frame
- */
-bool RTU::isReady() {
-    if (!_isInitialized) return false;
-    if (_role == Modbus::MASTER) return _exchanges.hasSpace();
-    Lock guard(_txMutex, 0);
-    return guard.isLocked() && _txBuffer.empty();
-}
-
 /* @brief Get the handle of the RX/TX task
  * @return The handle of the RX/TX task
  */

@@ -109,7 +109,6 @@ public:
     // SUCCESS means accepted. The callback runs on the interface task, possibly
     // before return. Copy the borrowed reply before leaving the callback.
     Result sendRequest(const Frame& request, ResponseCallback cb, void* userCtx = nullptr);
-    bool isReady();
 
     // ===================================================================================
     // CONVENIENCE HELPER METHODS

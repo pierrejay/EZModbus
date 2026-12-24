@@ -1422,10 +1422,6 @@ static void runLateResponseScenario(bool coalesced) {
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::ERR_TIMEOUT, answerA, "request A should time out");
 
-    // Let the interface process the abort signal before sending B
-    uint32_t t0 = Modbus::TIME_MS();
-    while (!ifc.isReady() && Modbus::TIME_MS() - t0 < 200) vTaskDelay(pdMS_TO_TICKS(1));
-
     // 2) Request B on the same connection
     req.regAddress = 1;
     Modbus::Frame respB;
@@ -1553,7 +1549,6 @@ struct InjectingSlave : public ModbusInterface::IInterface {
         answers = answers + 1;
         return SUCCESS;
     }
-    bool isReady() override { return true; }
     void inject(const Modbus::Frame& frame, uint32_t exchangeId) { notifyCallbacks(frame, exchangeId); }
     Modbus::Frame last;
     uint32_t lastId = 0;
@@ -3509,11 +3504,6 @@ void test_server_second_connection_served() {
 void test_client_reconnect_on_first_request() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_CLIENT_RECONNECT - Client starts before server is available");
-    
-    while (!client.isReady()) {
-        Modbus::Logger::logln("Waiting for client to be ready from previous test...");
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
     
     // Suspend the server task, then tear down the server side & the client side
     // (applications first, then interfaces, then HALs)

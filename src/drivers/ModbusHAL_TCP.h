@@ -101,7 +101,6 @@ public:
     bool isConnectionAlive(int socketNum, uint32_t connId);
     // Server only. Bind while dispatching a request on the TCP task.
     Modbus::RequestStatus* watchRequest(int socketNum, uint32_t connId, uint32_t exchangeId);
-    bool isReady();
 
     // Get HAL configuration mode (server/client/uninit)
     CfgMode getMode() const { return _cfgMode; }

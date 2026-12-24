@@ -58,16 +58,6 @@ public:
 
     explicit ExchangeQueue(TickType_t responseTicks) : timeout(responseTicks) {}
 
-    bool hasSpace() {
-        Lock guard(mutex);
-        return count < Capacity;
-    }
-
-    bool available(const Exchange& slot) {
-        Lock guard(mutex);
-        return !slot.closed && !slot.busy && count < Capacity;
-    }
-
     // One borrower per Exchange, bound to this queue.
     bool submit(Exchange& slot, const Frame& request, ResponseCallback cb = nullptr,
                 void* ctx = nullptr, RequestToken upstream = {}) {

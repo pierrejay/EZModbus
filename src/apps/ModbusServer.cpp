@@ -107,12 +107,6 @@ bool Server::setSlaveId(uint32_t id) {
     return true;
 }
 
-bool Server::isBusy() {
-    if (!ready) return true;
-    Lock guard(mutex, 0);
-    return !guard.isLocked();
-}
-
 // Startup is single-threaded. Don't admit requests until all bindings exist.
 Server::Result Server::begin() {
     if (ready) return SUCCESS;

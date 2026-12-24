@@ -176,11 +176,6 @@ void clientTask(void* pvParameters) {
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(CLIENT_POLL_INTERVAL_MS));
 
-        if (!modbusClient.isReady()) {
-            ESP_LOGW(TAG_CLIENT_TASK, "Modbus client not ready.");
-            continue;
-        }
-
         // READ using helper method (simple)
         uint16_t readVal;
         Modbus::ExceptionCode excep;

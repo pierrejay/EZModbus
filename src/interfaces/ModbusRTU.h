@@ -86,7 +86,6 @@ public:
     Result setSilenceTimeMs(uint32_t silenceTimeMs);
     Result setSilenceTimeBaud(); 
     Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) override;
-    bool isReady() override;
     TaskHandle_t getRxTxTaskHandle() override;
 
 private:

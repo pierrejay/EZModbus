@@ -170,16 +170,6 @@ TCP::Result TCP::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) {
     return Success();
 }
 
-/* @brief Check if the interface is ready to accept a new outgoing frame.
- * @return True if the interface is ready, false otherwise.
- */
-bool TCP::isReady() {
-    if (!_isInitialized) return false;
-    if (_role == Modbus::CLIENT) return _exchanges.hasSpace();
-    Lock guard(_txMutex, 0);
-    return guard.isLocked() && _txCount < TX_SLOTS && _tcpHAL.isReady();
-}
-
 /* @brief Server side: check that the request of an exchange can still be answered
  * @param exchangeId The ID the request was received with
  * @return True if its transaction is open, not answered yet, & its connection alive (the HAL is

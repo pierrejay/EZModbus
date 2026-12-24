@@ -790,15 +790,6 @@ Modbus::RequestStatus* TCP::watchRequest(int socketNum, uint32_t connId, uint32_
     return _requests.bind(connId, exchangeId);
 }
 
-bool TCP::isReady() {
-    if (!_isRunning) return false;
-    if (_isServer) {
-        return _listenSocket != -1;  // Server ready if listening
-    } else {
-        return _cfgMode == CfgMode::CLIENT;  // Client ready if configured
-    }
-}
-
 size_t TCP::readSocketData(int socketNum, uint8_t* dst, size_t maxLen, uint32_t connId, uint32_t* actualConnId) {
     if (!dst || maxLen == 0) return SIZE_MAX;
 

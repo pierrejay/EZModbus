@@ -225,7 +225,7 @@ Prepare the callback context before submitting. Keep it alive until the callback
 
 Use different slave IDs for different devices. For concurrent callers, create one Client per caller on the same interface. Each owns one Exchange. The interface accepts eight waiting requests plus one transaction on the wire, shared with any Bridge. The next request can start before the previous blocking caller has collected its result.
 
-`isReady()` is a snapshot of admission capacity. Always handle `ERR_BUSY` at submission. A blocking call from the same interface task also returns `ERR_BUSY`.
+Handle `ERR_BUSY` at submission. A blocking call from the same interface task also returns `ERR_BUSY`.
 
 ## Error handling and diagnostics
 

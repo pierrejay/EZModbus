@@ -129,11 +129,6 @@ namespace ModbusInterface {
         // reply ends the TCP transaction. The caller may reuse frame on return.
         virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
 
-        /* @brief Check if the interface is ready to transmit a frame
-         * @return true if the interface is ready, false otherwise
-         */
-        virtual bool isReady() = 0;
-        
         // Initiators share one queue and take turns. The caller owns the Exchange until close()
         // returns and must keep this interface alive throughout that interval.
         Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
@@ -151,7 +146,6 @@ namespace ModbusInterface {
 
         bool onInterfaceTask() { return xTaskGetCurrentTaskHandle() == getRxTxTaskHandle(); }
         virtual TaskHandle_t getRxTxTaskHandle() { return nullptr; }
-        bool available(const Modbus::Exchange& slot) { return _exchanges.available(slot); }
         Modbus::Exchange::Result wait(Modbus::Exchange& slot, TickType_t ticks, Modbus::Frame& out) {
             return _exchanges.wait(slot, ticks, out);
         }

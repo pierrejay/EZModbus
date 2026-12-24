@@ -452,11 +452,6 @@ static void testBurst() {
 // MAIN
 // ===================================================================================
 
-static bool waitReady(ModbusClient& c) {
-    for (int i = 0; i < 50 && !c.isReady(); i++) vTaskDelay(pdMS_TO_TICKS(100));
-    return c.isReady();
-}
-
 #define INIT(expr, ok) do { if ((expr) != (ok)) { printf("SMOKE FAIL: init %s\n", #expr); return; } } while (0)
 
 extern "C" void app_main(void) {
@@ -482,8 +477,6 @@ extern "C" void app_main(void) {
     INIT(bridge.begin(), ModbusBridge::SUCCESS);
     INIT(tcpDirect.begin(), ModbusClient::SUCCESS);
     INIT(tcpGw.begin(), ModbusClient::SUCCESS);
-    INIT(waitReady(tcpDirect), true);
-    INIT(waitReady(tcpGw), true);
 
     const uint32_t heapStart = esp_get_free_heap_size();
     const TickType_t start = xTaskGetTickCount();

@@ -44,7 +44,6 @@ namespace ModbusInterface {
 struct TCP : IInterface {
     TCP(ModbusHAL::TCP& hal, Modbus::Role role, uint32_t ms = EZMODBUS_RESPONSE_TIMEOUT_MS)
         : IInterface(ms), _tcpHAL(hal) { _role = role; _extendedSlaveIds = true; _catchAllSlaveIds = role == Modbus::SERVER; }
-    bool isReady() override { return _isInitialized; }
     ModbusHAL::TCP& _tcpHAL;
     bool _isInitialized = false;
     std::atomic<bool> wake{false};

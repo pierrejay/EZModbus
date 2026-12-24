@@ -1298,7 +1298,7 @@ void tcp_responder_is_exclusive_but_observers_can_stay() {
         Bridge first(g.server, otherMaster);
         TEST_ASSERT_EQUAL(Bridge::SUCCESS, first.begin());
         TEST_ASSERT_EQUAL(Bridge::ERR_INIT_FAILED, g.bridge.begin());
-        TEST_ASSERT_FALSE(g.master.isReady());
+        TEST_ASSERT_NULL(g.uart.queue);
         g.server.receive(request(1), 1, 101);
         TEST_ASSERT_EQUAL(1, seen);
         g.server.removeRcvCallbacks(&seen);
@@ -1414,7 +1414,8 @@ void revoked_while_connecting() {
     bus.q.transmitted(false, 0);
     TEST_ASSERT_TRUE(result == Result::CANCELLED);
     TEST_ASSERT_FALSE(bus.q.waitingForReply());
-    TEST_ASSERT_TRUE(bus.q.available(relay));
+    TEST_ASSERT_TRUE(bus.q.submit(relay, request(), complete, &result));
+    bus.q.close(relay);
 }
 
 void bridge_tcp_rechecks_revocation_after_connect() {

@@ -1300,10 +1300,6 @@ void test_broadcast() {
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
 
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
     vTaskDelay(pdMS_TO_TICKS(500));
     
     // Check that the value has been written on the server
@@ -1345,10 +1341,6 @@ void test_broadcast() {
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());
 
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
     vTaskDelay(pdMS_TO_TICKS(500));
     
     result = client.sendRequest(readCheckRequest, readCheckResponse);
@@ -1386,10 +1378,6 @@ void test_broadcast() {
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());
-
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
 
     vTaskDelay(pdMS_TO_TICKS(500));
     
@@ -1549,11 +1537,8 @@ void test_full_event_queue_still_drains() {
     vTaskPrioritySet(nullptr, tskIDLE_PRIORITY);
     for (int i = 0; i < 100 && eTaskGetState(ifTask) != eBlocked; i++) vTaskDelay(1);
     vTaskPrioritySet(nullptr, testPriority);
+    TEST_ASSERT_EQUAL(eBlocked, eTaskGetState(ifTask));
     vTaskSuspend(ifTask);
-    if (!ezm.isReady()) {
-        vTaskResume(ifTask);
-        TEST_FAIL_MESSAGE("interface task suspended while the interface was busy");
-    }
     uart_event_t filler = {};
     while (xQueueSend(events, &filler, 0) == pdTRUE) {}
 
