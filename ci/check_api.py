@@ -35,7 +35,13 @@ if __name__ == "__main__":
         check(f"Frame f; {call};", "nodiscard")
     print("Ignored result checks passed")
 
+    check("ExchangeQueue q(1); q.transmitted(true, 0, true);")
+    check("ExchangeQueue q(1); q.transmitted(true, 0);", "transmitted")
+    print("Explicit transport addressing check passed")
+
     for method in ("read", "write"):
+        for unit in ("true", "COIL"):
+            check(f"uint16_t x{{}}; (void)client.{method}({unit}, COIL, 1, 1, &x);", "Pass a numeric unit ID")
         for t in ("uint16_t", "bool", "int8_t", "uint8_t", "int16_t", "int32_t", "uint32_t", "float", "double"):
             error = None if t in ("uint16_t", "bool") else f"Client::{method} requires"
             check(f"{t} x{{}}; (void)client.{method}(1, COIL, 1, 1, &x);", error)

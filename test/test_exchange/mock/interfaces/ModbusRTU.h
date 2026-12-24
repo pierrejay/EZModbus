@@ -36,7 +36,11 @@ inline bool xQueueReceive(std::deque<uart_event_t>& events, uart_event_t* out, T
 struct RTU : IInterface {
     explicit RTU(ModbusHAL::UART& uart, Modbus::Role role, uint32_t ms = EZMODBUS_RESPONSE_TIMEOUT_MS)
         : IInterface(ms), _uartHAL(uart), _rxEventQueue(uart.events) { _role = role; }
-    Result sendFrame(const Modbus::Frame&, uint32_t) override { return ERR_INVALID_ROLE; }
+    unsigned replyAttempts = 0;
+    Result sendFrame(const Modbus::Frame&, uint32_t) override {
+        ++replyAttempts;
+        return _role == Modbus::SERVER ? SUCCESS : ERR_INVALID_ROLE;
+    }
     void wakeExchange() override { _exchanges.wake([this] { return postTaskEvent(TASK_WAKE_UP); }); }
     ModbusHAL::UART& _uartHAL;
     std::deque<uart_event_t>& _rxEventQueue;

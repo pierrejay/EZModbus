@@ -183,7 +183,7 @@ public:
     bool waitingForReply() const { return awaitingReply; }
 
     // Called exactly once after each successful prepareTx(), before handling RX.
-    void transmitted(bool success, TickType_t now, bool extendedSlaveIds = false) {
+    void transmitted(bool success, TickType_t now, bool extendedSlaveIds) {
         Delivery done;
         Frame echo;
         {

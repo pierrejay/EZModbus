@@ -94,8 +94,7 @@ inline void dispatch(WordTable table, const Frame& request, Frame& response,
 bool Server::acceptsId(uint8_t id) const {
     for (size_t i = 0; i < count; ++i) {
         const auto* source = bindings[i].source;
-        if (!source || (!source->checkCatchAllSlaveIds() && !source->checkExtendedSlaveIds() &&
-                        id > MAX_SLAVE_ID)) return false;
+        if (!source || (!source->checkExtendedSlaveIds() && id > MAX_SLAVE_ID)) return false;
     }
     return count != 0;
 }
@@ -159,12 +158,11 @@ void Server::receive(const Frame& request, uint32_t id, void* context) {
 }
 
 void Server::handle(Interface& source, const Frame& request, uint32_t id) {
-    const bool addressed = !source.checkCatchAllSlaveIds();
-    const bool broadcast = addressed && isBroadcastId(request.slaveId);
+    const bool broadcast = !source.checkExtendedSlaveIds() && isBroadcastId(request.slaveId);
     if (broadcast && !detail::isWrite(request.fc)) return;
     const auto matches = [&] {
         const auto current = slaveId.load();
-        return !addressed || broadcast || !current || request.slaveId == current;
+        return source.checkCatchAllSlaveIds() || broadcast || !current || request.slaveId == current;
     };
     if (!matches()) return;
 

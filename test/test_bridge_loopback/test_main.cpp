@@ -484,7 +484,7 @@ struct DummyMaster : public ModbusInterface::Dummy {
         ModbusInterface::ByteBuffer tx(bytes, sizeof(bytes));
         if (!_exchanges.prepareTx(tx)) return false;
         bool sent = ModbusCodec::RTU::decode(tx, request, Modbus::REQUEST) == ModbusCodec::SUCCESS;
-        _exchanges.transmitted(sent, 0);
+        _exchanges.transmitted(sent, 0, _extendedSlaveIds);
         return sent;
     }
     void transmitFrame(Modbus::Frame frame) { _exchanges.receive(frame, 1); }

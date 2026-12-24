@@ -45,7 +45,7 @@ struct Bus {
         Frame decoded;
         TEST_ASSERT_EQUAL(ModbusCodec::SUCCESS, ModbusCodec::RTU::decode(tx, decoded, REQUEST));
         TEST_ASSERT_EQUAL(address, decoded.regAddress);
-        q.transmitted(true, now);
+        q.transmitted(true, now, false);
     }
 };
 
@@ -117,7 +117,7 @@ void destroy_during_tx() {
         Frame out;
         TEST_ASSERT_TRUE(bus.q.wait(a, 0, out) == Result::ERR_WAIT_TIMEOUT);
     }
-    bus.q.transmitted(true, 10);
+    bus.q.transmitted(true, 10, false);
     TEST_ASSERT_EQUAL(40, bus.q.poll(20, 100));
     bus.receive(response(), 21);
     TEST_ASSERT_EQUAL(100, bus.q.poll(22, 100));
@@ -224,7 +224,7 @@ void terminal_paths() {
     TEST_ASSERT_TRUE(bus.q.wait(slot, 0, out) == Result::ERR_INVALID_FRAME);
     TEST_ASSERT_TRUE(bus.q.submit(slot, request()));
     TEST_ASSERT_TRUE(bus.q.prepareTx(bus.tx));
-    bus.q.transmitted(false, 0);
+    bus.q.transmitted(false, 0, false);
     TEST_ASSERT_TRUE(bus.q.wait(slot, 0, out) == Result::ERR_TX_FAILED);
     TEST_ASSERT_TRUE(bus.q.submit(slot, request()));
     bus.start(7);
@@ -366,7 +366,7 @@ void cancellation_after_commit_keeps_bus_until_reply() {
     bus.q.submit(relay, request(1), Capture::record, &committed, {a, 601});
     TEST_ASSERT_TRUE(bus.q.prepareTx(bus.tx));
     watches.disconnect(10);
-    bus.q.transmitted(true, 1);
+    bus.q.transmitted(true, 1, false);
     TEST_ASSERT_TRUE(bus.q.submit(local, request(2)));
     TEST_ASSERT_FALSE(bus.q.prepareTx(bus.tx));
     bus.receive(response(101), 2);
@@ -491,7 +491,7 @@ void callback_terminal_paths_and_rejection() {
     TEST_ASSERT_TRUE(submit(request()));
     TEST_ASSERT_FALSE(submit(request(2)));
     TEST_ASSERT_TRUE(bus.q.prepareTx(bus.tx));
-    bus.q.transmitted(false, 0);
+    bus.q.transmitted(false, 0, false);
     TEST_ASSERT_TRUE(capture.result == Result::ERR_TX_FAILED);
     TEST_ASSERT_EQUAL(NULL_MSG, capture.reply.type);
     submit(request());
@@ -806,7 +806,7 @@ struct Gateway {
         Frame decoded;
         TEST_ASSERT_EQUAL(ModbusCodec::SUCCESS, ModbusCodec::RTU::decode(tx, decoded, REQUEST));
         TEST_ASSERT_EQUAL(address, decoded.regAddress);
-        uart.queue->transmitted(true, now);
+        uart.queue->transmitted(true, now, false);
     }
     void reply(uint16_t value) {
         auto frame = response(value);
@@ -1111,6 +1111,13 @@ void zero_is_never_translated_between_tcp_and_rtu() {
     source.notifyCallbacks(f, 0);
     g.start(7);
     TEST_ASSERT_FALSE(g.uart.queue->waitingForReply());
+    TEST_ASSERT_EQUAL(0, source.replyAttempts);
+
+    // Rejection also stays silent, even before the RTU codec sees a reply.
+    f.exceptionCode = ILLEGAL_DATA_VALUE;
+    source.notifyCallbacks(f, 0);
+    TEST_ASSERT_FALSE(g.uart.queue->prepareTx(g.tx));
+    TEST_ASSERT_EQUAL(0, source.replyAttempts);
 }
 
 void bridge_timeout_and_failure() {
@@ -1121,7 +1128,7 @@ void bridge_timeout_and_failure() {
     g.start(8);
     TEST_ASSERT_EQUAL(0, g.uart.queue->poll(50, 100));
     TEST_ASSERT_TRUE(g.uart.queue->prepareTx(g.tx));
-    g.uart.queue->transmitted(false, 51);
+    g.uart.queue->transmitted(false, 51, false);
     TEST_ASSERT_EQUAL(2, g.server.replies.size());
     TEST_ASSERT_EQUAL(2, g.server.replies[0].id);
     TEST_ASSERT_EQUAL(GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND, g.server.replies[0].frame.exceptionCode);
@@ -1391,7 +1398,7 @@ void concurrent_clients_share_one_bus() {
         }
         Frame decoded;
         if (ModbusCodec::RTU::decode(bus.tx, decoded, REQUEST) != ModbusCodec::SUCCESS) ++errors;
-        bus.q.transmitted(true, 0);
+        bus.q.transmitted(true, 0, false);
         bus.receive(response(decoded.regAddress + 1), 1);
         ++sent;
     }
@@ -1411,7 +1418,7 @@ void revoked_while_connecting() {
     TEST_ASSERT_TRUE(bus.q.prepareTx(bus.tx));
     status.revoke(42);
     TEST_ASSERT_FALSE(bus.q.commitSend());
-    bus.q.transmitted(false, 0);
+    bus.q.transmitted(false, 0, false);
     TEST_ASSERT_TRUE(result == Result::CANCELLED);
     TEST_ASSERT_FALSE(bus.q.waitingForReply());
     TEST_ASSERT_TRUE(bus.q.submit(relay, request(), complete, &result));
