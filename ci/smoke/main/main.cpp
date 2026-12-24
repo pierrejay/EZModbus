@@ -496,6 +496,8 @@ extern "C" void app_main(void) {
     testAsync(tcpGw, "TCP -> bridge -> RTU");
     testDirectTimeout();
     testGatewayTimeout();
+    // The optional description must work in debug builds.
+    Modbus::Debug::LOG_FRAME(Modbus::Frame{});
     testLongRtuFramesUnderLoad();
     testBurst();
 

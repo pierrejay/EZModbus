@@ -91,11 +91,17 @@ inline void LOG_MSGF_CTX(CallCtx ctx, const char* format, Args&&... args) {
                          buffer, suffix);
 }
 
-/* @brief Macro to automatically capture call context
- * @param format Printf-style format string
- * @param args Arguments for the format string
- */
-#define LOG_MSGF(format, ...) LOG_MSGF_CTX(Modbus::Debug::CallCtx(), format, ##__VA_ARGS__)
+// Capture the caller at the format argument, without exporting a macro.
+struct LogFormat {
+    const char* text;
+    CallCtx ctx;
+    LogFormat(const char* text, CallCtx ctx = CallCtx()) : text(text), ctx(ctx) {}
+};
+
+template<typename... Args>
+inline void LOG_MSGF(LogFormat format, Args&&... args) {
+    LOG_MSGF_CTX(format.ctx, format.text, std::forward<Args>(args)...);
+}
 
 inline void LOG_HEXDUMP(const ByteBuffer& bytes, CallCtx ctx = CallCtx()) {
     if (bytes.empty()) {
@@ -138,22 +144,25 @@ inline void LOG_HEXDUMP(const ByteBuffer& bytes, CallCtx ctx = CallCtx()) {
  */
 inline void LOG_FRAME(const Modbus::Frame& frame, const char* desc = nullptr, CallCtx ctx = CallCtx()) {
     // Log header with file/function/line information
-    Modbus::Logger::logf("[%s::%s:%d] %s:\n", getBasename(ctx.file), ctx.function, ctx.line, desc);
+    Modbus::Logger::logf("[%s::%s:%d] %s:\n", getBasename(ctx.file), ctx.function, ctx.line, desc ? desc : "Frame");
     
     // Body
-    Modbus::Logger::logf("> Type           : %s\n", frame.type == Modbus::REQUEST ? "REQUEST" : "RESPONSE");
+    Modbus::Logger::logf("> Type           : %s\n", Modbus::toString(frame.type));
     Modbus::Logger::logf("> Function code  : 0x%02X (%s)\n", frame.fc, Modbus::toString(frame.fc));
     Modbus::Logger::logf("> Slave ID       : %d\n", frame.slaveId);
     Modbus::Logger::logf("> Register Addr  : %d\n", frame.regAddress);
     Modbus::Logger::logf("> Register Count : %d\n", frame.regCount);
     
     // Frame data (only if not empty)
-    if (frame.regCount > 0) {
+    if (frame.regCount > 0 && frame.exceptionCode == Modbus::NULL_EXCEPTION) {
         constexpr size_t bufSize = MAX_DEBUG_MSG_SIZE;
         char dataStr[bufSize];
         strcpy(dataStr, "> Data           : ");
         
-        const size_t count = std::min<size_t>(frame.regCount, Modbus::FRAME_DATASIZE); // Coils: regCount > data size
+        const auto type = Modbus::toRegisterType(frame.fc);
+        const bool bits = type == Modbus::COIL || type == Modbus::DISCRETE_INPUT;
+        const size_t words = bits ? (frame.regCount + 15u) / 16u : frame.regCount;
+        const size_t count = std::min(words, Modbus::FRAME_DATASIZE);
         for (size_t i = 0; i < count; i++) {
             char buffer[10];
             int written = snprintf(buffer, sizeof(buffer), "0x%04X ", frame.data[i]);
