@@ -37,7 +37,7 @@ constexpr bool tableRules() {
         && !validWord({DISCRETE_INPUT, 0, 1, readLimits, writeLimits})
         && !validWord({DISCRETE_INPUT, 0, 17, readLimits})
         && !validWord({COIL, 0, 17, readLimits})
-        && !validWord({COIL, 4, 257, readLimits})
+        && !validWord({COIL, 4, 0, readLimits})
         && !validWord({COIL, 4, temperature})
         && !validWord({HOLDING_REGISTER, 0, 124, readLimits, writeLimits})
         && validWord({HOLDING_REGISTER, 0, 125, readLimits});
@@ -434,8 +434,8 @@ void reject_invalid_bindings_and_preserve_explicit_catch_all() {
     FakeInterface tcp(true), rtu, other;
     Server bad({&tcp, &rtu}, words, 250);
     TEST_ASSERT_TRUE(bad.begin() == ServerResult::ERR_INIT_FAILED);
-    Server truncated(other, words, 256);
-    TEST_ASSERT_TRUE(truncated.begin() == ServerResult::ERR_INIT_FAILED);
+    Server reserved(other, words, 255);
+    TEST_ASSERT_TRUE(reserved.begin() == ServerResult::ERR_INIT_FAILED);
     Server tooMany({&tcp, &rtu, &other}, words);
     TEST_ASSERT_TRUE(tooMany.begin() == ServerResult::ERR_INIT_FAILED);
     Server wildcard(rtu, words, 0, false);
@@ -531,10 +531,7 @@ void tcp_claim_rolls_back_and_rtu_servers_share_by_address() {
     rtu.notifyCallbacks(f, 1);
     TEST_ASSERT_EQUAL(1, rtu.transmissions);
     TEST_ASSERT_FALSE(both.setSlaveId(250));
-    TEST_ASSERT_FALSE(both.setSlaveId(256));
-    TEST_ASSERT_FALSE(both.setSlaveId(uint64_t{1} << 32));
-    TEST_ASSERT_FALSE(both.setSlaveId(-1));
-    TEST_ASSERT_FALSE(both.setSlaveId(false));
+    TEST_ASSERT_FALSE(both.setSlaveId(255));
     TEST_ASSERT_EQUAL(7, both.getSlaveId());
     TEST_ASSERT_TRUE(both.setSlaveId(9));
     rtu.notifyCallbacks(f, 2);

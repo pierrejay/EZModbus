@@ -41,7 +41,7 @@ Modbus::Server server(rtu, words, 7);
 
 - Replace volatile pointers with atomic cells. Use `bool` for bits and `uint16_t` for registers.
 - Replace `addWord()`, `addWords()` and `clearAllWords()` with the table above or a [WordStore built at startup](../30-how-to-guides/301-modbus-server-slave.md#building-the-map-at-startup). Replace `StaticWordStore<N>` with `WordStore<N>` or `DynamicWordStore store(n)` with `WordStore store(n)` (as a class member, `WordStore<0> store{n}`). Keep your own data references for value access.
-- For handlers use `{type, address, width, read, write, context}`. Both now take the Word first, the values second and `const RequestInfo&` last. Get the context from `word.ctx<T>()`.
+- For handlers use `{type, address, width, read, write, context}`. Use `uint8_t` for a variable width. Both handlers now take the Word first, the values second and `const RequestInfo&` last. Get the context from `word.ctx<T>()`.
 
 Remove `EZMODBUS_SERVER_MAX_WORD_SIZE`. Bit Words span up to 16 bits.
 
@@ -59,9 +59,9 @@ Live changes preserve automatic or manual RTU silence. Keep using the individual
 
 ## Client and Bridge
 
-Pass an integer ID to `read()` and `write()`. Convert enum IDs explicitly. Negative values and values above 255 now fail before conversion to a byte. Check raw IDs yourself before assigning `Frame::slaveId`.
+Check that IDs fit in `uint8_t` and addresses and quantities fit in `uint16_t` before calling `read()` or `write()`. A unit ID of 256 converts to 0.
 
-**Check writes to address 0.** RTU still broadcasts them without confirmation. TCP Clients now wait for a reply at Unit ID 0, including for reads. The Bridge rejects TCP → RTU requests at zero with exception 0x0A and ignores RTU broadcasts to TCP. TCP → TCP treats zero as addressed. RTU → RTU forwards broadcast writes. Check [gateway routing](../30-how-to-guides/302-modbus-bridge.md#bridge-configuration) before upgrading.
+**Check writes to unit ID 0.** RTU still broadcasts them without confirmation. TCP Clients now wait for a reply at Unit ID 0, including for reads. The Bridge rejects TCP → RTU requests at zero with exception 0x0A and ignores RTU broadcasts to TCP. TCP → TCP treats zero as addressed. RTU → RTU forwards broadcast writes. Check [gateway routing](../30-how-to-guides/302-modbus-bridge.md#bridge-configuration) before upgrading.
 
 | Previous code | What to do |
 | --- | --- |

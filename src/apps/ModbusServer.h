@@ -3,7 +3,6 @@
 #include "core/ModbusWord.hpp"
 #include "interfaces/ModbusInterface.hpp"
 #include <initializer_list>
-#include <type_traits>
 
 #ifndef EZMODBUS_SERVER_MAX_INTERFACES
     #define EZMODBUS_SERVER_MAX_INTERFACES 2
@@ -71,19 +70,16 @@ private:
     explicit Server(WordStoreBase& store) : builder(&store) {}
 
 public:
-    template<class Map, class Id = int>
-    Server(Interface& source, Map& words, Id id = 1, bool strict = true,
+    template<class Map>
+    Server(Interface& source, Map& words, uint8_t id = 1, bool strict = true,
            uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS)
         : Server({&source}, words, id, strict, timeoutMs) {}
 
-    template<class Map, class Id = int>
-    Server(std::initializer_list<Interface*> sources, Map& words, Id id = 1, bool strict = true,
+    template<class Map>
+    Server(std::initializer_list<Interface*> sources, Map& words, uint8_t id = 1, bool strict = true,
            uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS)
         : Server(words) {
-        static_assert(std::is_integral_v<Id> && !std::is_same_v<Id, bool>,
-                      "Pass a numeric unit ID before the strict flag");
-        if (id < 0 || id > UINT8_MAX) return;
-        slaveId = static_cast<uint8_t>(id);
+        slaveId = id;
         rejectUndefined = strict;
         if (timeoutMs != UINT32_MAX) waitTicks = timeoutMs ? timeoutTicks(timeoutMs) : 0;
         if (sources.size() > bindings.size()) return;
@@ -96,14 +92,10 @@ public:
     [[nodiscard]] Result begin();
     uint8_t getSlaveId() const { return slaveId.load(); }
     // Waits for current handlers. Never call from a handler on this server.
-    template<class Id>
-    [[nodiscard]] bool setSlaveId(Id id) {
-        static_assert(std::is_integral_v<Id>, "Pass a numeric unit ID");
-        if (std::is_same_v<Id, bool> || static_cast<uint64_t>(id) > UINT8_MAX) return false;
-        const auto unit = static_cast<uint8_t>(id);
-        if (!acceptsId(unit)) return false;
+    [[nodiscard]] bool setSlaveId(uint8_t id) {
+        if (!acceptsId(id)) return false;
         Lock guard(mutex);
-        slaveId = unit;
+        slaveId = id;
         return true;
     }
 

@@ -118,7 +118,7 @@ The fifth constructor argument is the mutex timeout in milliseconds. The default
 
 ### Changing the Slave ID at runtime
 
-Use `server.setSlaveId(42)` from an application task. It waits for active handlers and rejects invalid IDs without changing the address. Check the returned bool or call `getSlaveId()`. Never change the ID or destroy the Server from its handlers.
+Use `server.setSlaveId(42)` from an application task. It waits for active handlers and returns `false` if an interface rejects the ID. Check wider values before passing them as a `uint8_t` ID. Never change the ID or destroy the Server from its handlers.
 
 Standard RTU accepts IDs 1–247. Configuring the Server with zero matches every address. Incoming RTU address zero is always a broadcast. Writes run silently and reads are ignored. On a shared RTU interface use distinct IDs.
 

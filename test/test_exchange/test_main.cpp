@@ -814,21 +814,17 @@ struct Gateway {
     }
 };
 
-void client_validates_arguments_before_narrowing() {
+void client_rejects_invalid_rtu_ids_and_quantities_before_admission() {
     Gateway g;
     Client client(g.master);
     TEST_ASSERT_EQUAL(Client::SUCCESS, client.begin());
     uint16_t value = 42;
-    for (int64_t id : {-256LL, -1LL, 248LL, 256LL, 257LL, 4294967296LL}) {
+    for (uint8_t id : {248, 255}) {
         TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.write(id, HOLDING_REGISTER, 0, 1, &value));
         TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.read(id, HOLDING_REGISTER, 0, 1, &value));
     }
-    for (int64_t n : {-65535LL, 65537LL, 4294967297LL}) {
-        TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.read(1, HOLDING_REGISTER, n, 1, &value));
-        TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.write(1, HOLDING_REGISTER, n, 1, &value));
-        TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.read(1, HOLDING_REGISTER, 0, n, &value));
-        TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.write(1, HOLDING_REGISTER, 0, n, &value));
-    }
+    TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.read(1, HOLDING_REGISTER, 0, MAX_REGISTERS_READ + 1, &value));
+    TEST_ASSERT_EQUAL(Client::ERR_INVALID_FRAME, client.write(1, HOLDING_REGISTER, 0, MAX_REGISTERS_WRITE + 1, &value));
     TEST_ASSERT_TRUE(g.uart.events.empty());
 }
 
@@ -1667,7 +1663,7 @@ int main() {
     RUN_TEST(tcp_failed_connection_and_stale_send_release_fifo_without_retry);
     RUN_TEST(tcp_disconnect_after_write_frees_fifo_without_replay);
     RUN_TEST(tcp_callback_resubmits_then_blocking_caller_collects_reply);
-    RUN_TEST(client_validates_arguments_before_narrowing);
+    RUN_TEST(client_rejects_invalid_rtu_ids_and_quantities_before_admission);
     RUN_TEST(validate_coil_before_admission);
     RUN_TEST(write_echo_must_match_the_actual_request);
     RUN_TEST(response_queued_during_watch_prevents_bridge_write);

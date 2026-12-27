@@ -671,8 +671,8 @@ void test_server_store_publishes_only_after_freeze() {
 // Regression: begin() validated overlapping words starting its scan strictly after address 0,
 // and jumping from start address to start address: a word at address 0, or two words with the
 // same start address, were never compared. Returns true if the server accepts both words.
-static bool overlapAccepted(Modbus::WordStoreBase& store, uint16_t start1, uint16_t nbRegs1,
-                            uint16_t start2, uint16_t nbRegs2) {
+static bool overlapAccepted(Modbus::WordStoreBase& store, uint16_t start1, uint8_t nbRegs1,
+                            uint16_t start2, uint8_t nbRegs2) {
     static ModbusInterface::Dummy side;
     alignas(Modbus::Server) static uint8_t storage[sizeof(Modbus::Server)];
     auto* server = new (storage) Modbus::Server(side, store);

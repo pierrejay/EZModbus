@@ -360,19 +360,19 @@ namespace Modbus {
 
         // T = uint16_t for registers, bool or uint16_t for bits.
         // Helpers alone return ERR_EXCEPTION. rspExcep is cleared on all other results.
-        template<typename T, typename Id>
-        [[nodiscard]] Result read(Id slaveId,
+        template<typename T>
+        [[nodiscard]] Result read(uint8_t slaveId,
                     RegisterType regType,
-                    uint64_t startAddr,
-                    uint64_t qty,
+                    uint16_t startAddr,
+                    uint16_t qty,
                     T* dst,
                     ExceptionCode* rspExcep = nullptr);
 
-        template<typename T, typename Id>
-        [[nodiscard]] Result write(Id slaveId,
+        template<typename T>
+        [[nodiscard]] Result write(uint8_t slaveId,
                      RegisterType regType,
-                     uint64_t startAddr,
-                     uint64_t qty,
+                     uint16_t startAddr,
+                     uint16_t qty,
                      const T* src,
                      ExceptionCode* rspExcep = nullptr);
     };
@@ -389,11 +389,11 @@ These results apply to addressed requests. A serial broadcast completes at trans
 
 The blocking budget defaults to 1500 ms including queue time (`ERR_WAIT_TIMEOUT`). The interface waits 1000 ms by default after sending (`ERR_TIMEOUT`). A caller leaving after transmission cannot undo a write. The callback overload has no Client wait deadline. The callback runs on the interface task and can start before submission returns. Copy any data you need and keep the context alive until completion or Client destruction.
 
-The helpers validate the integer ID, address and quantity before narrowing them to wire fields. Addresses range from 0 to 65535. Function-specific quantity limits still apply. RTU uses 1–247 for individual devices. **RTU writes to 0 broadcast to every device and complete on transmission without a reply.** RTU reads at 0 fail. TCP uses 0–255 and waits for replies at every ID. See [Bridge routing](302-modbus-bridge.md#bridge-configuration) before forwarding requests.
+Check wider values before passing them as a `uint8_t` ID or a `uint16_t` address or quantity. C++ converts arguments before the call. Function-specific quantity limits still apply. RTU uses 1–247 for individual devices. **RTU writes to 0 broadcast to every device and complete on transmission without a reply.** RTU reads at 0 fail. TCP uses 0–255 and waits for replies at every ID. See [Bridge routing](302-modbus-bridge.md#bridge-configuration) before forwarding requests.
 
 ### Modbus Server (Slave)
 
-`Map&` accepts a const array of Words or a mutable `WordStore`. An explicit numeric ID precedes the optional strict flag. See the [Server guide](301-modbus-server-slave.md) for lifecycle and error handling.
+`Map&` accepts a const array of Words or a mutable `WordStore`. To disable strict mode for unit 1, use `Server(port, map, 1, false)`. The third argument is the unit ID. See the [Server guide](301-modbus-server-slave.md) for lifecycle and error handling.
 
 ```cpp
 namespace Modbus {
@@ -408,24 +408,23 @@ namespace Modbus {
         using Result = ServerResult; // Also available as Server::SUCCESS, etc.
         static constexpr size_t MAX_INTERFACES = EZMODBUS_SERVER_MAX_INTERFACES;
         static constexpr uint32_t DEFAULT_REQ_MUTEX_TIMEOUT_MS = EZMODBUS_SERVER_REQ_MUTEX_TIMEOUT_MS;
-        template<class Map, class Id = int>
-        Server(ModbusInterface::IInterface& source, Map& map, Id id = 1,
+        template<class Map>
+        Server(ModbusInterface::IInterface& source, Map& map, uint8_t id = 1,
                bool strict = true, uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
-        template<class Map, class Id = int>
+        template<class Map>
         Server(std::initializer_list<ModbusInterface::IInterface*> sources,
-               Map& map, Id id = 1, bool strict = true,
+               Map& map, uint8_t id = 1, bool strict = true,
                uint32_t timeoutMs = DEFAULT_REQ_MUTEX_TIMEOUT_MS);
 
         [[nodiscard]] Result begin();
         uint8_t getSlaveId() const;
-        template<class Id>
-        [[nodiscard]] bool setSlaveId(Id id);
+        [[nodiscard]] bool setSlaveId(uint8_t id);
         static constexpr const char* toString(Result result);
     };
 }
 ```
 
-`setSlaveId(id)` waits for current handlers. Call it from an application task. Invalid IDs, including boolean values, leave the setting unchanged. An RTU binding limits the configured ID to 0–247. **Configuring a Server with ID 0 accepts all RTU addresses.** An incoming RTU write addressed to 0 is always silent. TCP accepts all Unit IDs independently of this setting.
+`setSlaveId(id)` waits for current handlers. Call it from an application task. An RTU binding limits the configured ID to 0–247. A rejected ID leaves the setting unchanged. **Configuring a Server with ID 0 accepts all RTU addresses.** An incoming RTU write addressed to 0 is always silent. TCP accepts all Unit IDs independently of this setting.
 
 Handlers run on the interface task and share one Server mutex. The default wait is unlimited. Zero requests an immediate attempt. Contention returns `SLAVE_DEVICE_BUSY` for addressed requests. Multi-word writes stop at the first handler error and retain earlier effects.
 
@@ -458,7 +457,7 @@ namespace Modbus {
         void* userCtx;
         constexpr Word(RegisterType, uint16_t address, std::atomic<uint16_t>&);
         constexpr Word(RegisterType, uint16_t address, std::atomic<bool>&);
-        constexpr Word(RegisterType, uint16_t address, uint16_t width,
+        constexpr Word(RegisterType, uint16_t address, uint8_t width,
                        ReadWordHandler, WriteWordHandler = nullptr, void* ctx = nullptr);
         template<class T> T* ctx() const;
         constexpr uint32_t end() const; // Exclusive

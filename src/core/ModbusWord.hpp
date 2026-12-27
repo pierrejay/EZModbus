@@ -36,11 +36,9 @@ struct Word {
     WriteWordHandler write;
     void* userCtx;
 
-    // Keep address before width at the call site. Reject an oversized width
-    // during table validation instead of truncating it to a valid smaller one.
-    constexpr Word(RegisterType t, uint16_t address, uint16_t width,
+    constexpr Word(RegisterType t, uint16_t address, uint8_t width,
                    ReadWordHandler r, WriteWordHandler w = nullptr, void* ctx = nullptr)
-        : type(t), nbRegs(width <= UINT8_MAX ? width : 0), startAddr(address),
+        : type(t), nbRegs(width), startAddr(address),
           read(r), write(w), userCtx(ctx) {}
 
     constexpr Word() : Word(NULL_RT, 0, 0, nullptr) {}

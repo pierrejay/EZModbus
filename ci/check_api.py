@@ -40,8 +40,7 @@ if __name__ == "__main__":
     print("Explicit transport addressing check passed")
 
     for method in ("read", "write"):
-        for unit in ("true", "COIL"):
-            check(f"uint16_t x{{}}; (void)client.{method}({unit}, COIL, 1, 1, &x);", "Pass a numeric unit ID")
+        check(f"enum Unit : uint8_t {{ PUMP = 7 }}; uint16_t x{{}}; (void)client.{method}(PUMP, HOLDING_REGISTER, 0, 1, &x);")
         for t in ("uint16_t", "bool", "int8_t", "uint8_t", "int16_t", "int32_t", "uint32_t", "float", "double"):
             error = None if t in ("uint16_t", "bool") else f"Client::{method} requires"
             check(f"{t} x{{}}; (void)client.{method}(1, COIL, 1, 1, &x);", error)
