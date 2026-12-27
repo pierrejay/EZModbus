@@ -1775,30 +1775,66 @@ void test_uart_rejected_setting_keeps_previous() {
     uint32_t baudAfter = spare.getBaudrate();
     esp_err_t configErr = spare.setConfig(0x00FF00FF); // Invalid data bits
     uint32_t configAfter = spare.getConfig();
-    // A raw threshold valid for 8N1 exceeds the hardware limit after switching to 8E2.
-    const auto threshold = spare.setTimeoutThreshold(101);
-    const auto rejected = spare.setConfig(ModbusHAL::UART::CONFIG_8E2);
-    const auto restored = spare.getConfig();
-    uart_parity_t parity{};
-    const auto readBack = uart_get_parity(UART_NUM_0, &parity);
     spare.end();
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(ESP_OK, beginErr);
-    TEST_ASSERT_EQUAL(ESP_OK, threshold);
-    TEST_ASSERT_NOT_EQUAL(ESP_OK, rejected);
-    TEST_ASSERT_EQUAL(configBefore, restored);
-    TEST_ASSERT_EQUAL(ESP_OK, readBack);
-    TEST_ASSERT_EQUAL(UART_PARITY_DISABLE, parity);
     TEST_ASSERT_NOT_EQUAL_MESSAGE(ESP_OK, baudErr, "1 baud accepted by the driver");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(baudBefore, baudAfter, "rejected baud rate kept");
     TEST_ASSERT_NOT_EQUAL_MESSAGE(ESP_OK, configErr, "invalid config accepted by the driver");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(configBefore, configAfter, "rejected config kept");
 }
 
+// At 1 Mbaud each bit takes 1 us. Read the applied threshold from the frame-gap
+// backstop and check that narrowing the format restores the requested count.
+void test_uart_symbol_timeout_tracks_format() {
+    using Uart = ModbusHAL::UART;
+    Uart spare(UART_NUM_0, 1000000);
+    const auto started = spare.begin();
+    const auto threshold = spare.setTimeoutThreshold(100);
+    const auto original = spare.getRxFrameGapTimeoutUs();
+    const auto parity = spare.setParity(UART_PARITY_EVEN);
+    const auto gap8E1 = spare.getRxFrameGapTimeoutUs();
+    uart_parity_t actualParity{};
+    const auto readBack = uart_get_parity(UART_NUM_0, &actualParity);
+    const auto stop = spare.setStopBits(UART_STOP_BITS_2);
+    const auto gap8E2 = spare.getRxFrameGapTimeoutUs();
+    const auto reset = spare.setConfig(Uart::CONFIG_8N1);
+    const auto restored = spare.getRxFrameGapTimeoutUs();
+    spare.end();
+
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(ESP_OK, started);
+    TEST_ASSERT_EQUAL(ESP_OK, threshold);
+    constexpr unsigned overhead = SOC_UART_FIFO_LEN + Uart::RX_FRAME_GAP_MARGIN_SYMBOLS;
+    TEST_ASSERT_EQUAL_UINT32((overhead + 100) * 10, original);
+    TEST_ASSERT_EQUAL(ESP_OK, parity);
+    TEST_ASSERT_EQUAL(ESP_OK, readBack);
+    TEST_ASSERT_EQUAL(UART_PARITY_EVEN, actualParity);
+    TEST_ASSERT_EQUAL_UINT32((overhead + 93) * 11, gap8E1);
+    TEST_ASSERT_EQUAL(ESP_OK, stop);
+    TEST_ASSERT_EQUAL_UINT32((overhead + 85) * 12, gap8E2);
+    TEST_ASSERT_EQUAL(ESP_OK, reset);
+    TEST_ASSERT_EQUAL_UINT32(original, restored);
+}
+
 // ===================================================================================
 // RUNTIME UART RECONFIGURATION TESTS
 // ===================================================================================
+
+void test_rtu_reply_respects_saturated_rx_timeout() {
+    // At 115200 baud and above the UART cannot count 20 ms of idle time.
+    // Wait long enough that the previous server TX cannot mask a missing RX guard.
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, mbt.setSilenceTimeMs(20));
+    delay(30);
+    uint16_t value = 0;
+    const auto start = esp_timer_get_time();
+    const auto result = client.read(TEST_SLAVE_ID, Modbus::HOLDING_REGISTER, READ_HOLDING_ADDR, 1, &value);
+    const auto elapsed = esp_timer_get_time() - start;
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, mbt.setSilenceTimeBaud());
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
+    TEST_ASSERT_TRUE(elapsed >= 20000);
+}
 
 void test_runtime_uart_first_frame() {
     using Uart = ModbusHAL::UART;
@@ -2222,9 +2258,11 @@ void setup() {
     RUN_TEST(test_uart_rejects_bad_startup_config);
     RUN_TEST(test_uart_begin_returns_event_queue);
     RUN_TEST(test_uart_rejected_setting_keeps_previous);
+    RUN_TEST(test_uart_symbol_timeout_tracks_format);
 
     // Runtime reconfiguration tests
     RUN_TEST(test_runtime_uart_reconfig);
+    RUN_TEST(test_rtu_reply_respects_saturated_rx_timeout);
     RUN_TEST(test_runtime_uart_first_frame);
     RUN_TEST(test_short_broadcast_waits_for_tx);
     RUN_TEST(test_long_tx_at_low_baud);

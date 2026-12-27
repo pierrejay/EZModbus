@@ -363,16 +363,16 @@ namespace Modbus {
         template<typename T, typename Id>
         [[nodiscard]] Result read(Id slaveId,
                     RegisterType regType,
-                    uint16_t startAddr,
-                    uint16_t qty,
+                    uint64_t startAddr,
+                    uint64_t qty,
                     T* dst,
                     ExceptionCode* rspExcep = nullptr);
 
         template<typename T, typename Id>
         [[nodiscard]] Result write(Id slaveId,
                      RegisterType regType,
-                     uint16_t startAddr,
-                     uint16_t qty,
+                     uint64_t startAddr,
+                     uint64_t qty,
                      const T* src,
                      ExceptionCode* rspExcep = nullptr);
     };
@@ -389,7 +389,7 @@ These results apply to addressed requests. A serial broadcast completes at trans
 
 The blocking budget defaults to 1500 ms including queue time (`ERR_WAIT_TIMEOUT`). The interface waits 1000 ms by default after sending (`ERR_TIMEOUT`). A caller leaving after transmission cannot undo a write. The callback overload has no Client wait deadline. The callback runs on the interface task and can start before submission returns. Copy any data you need and keep the context alive until completion or Client destruction.
 
-The helpers check the integer ID before narrowing it to a byte. RTU uses 1–247 for individual devices. **RTU writes to 0 broadcast to every device and complete on transmission without a reply.** RTU reads at 0 fail. TCP uses 0–255 and waits for replies at every ID. See [Bridge routing](302-modbus-bridge.md#bridge-configuration) before forwarding requests.
+The helpers validate the integer ID, address and quantity before narrowing them to wire fields. Addresses range from 0 to 65535. Function-specific quantity limits still apply. RTU uses 1–247 for individual devices. **RTU writes to 0 broadcast to every device and complete on transmission without a reply.** RTU reads at 0 fail. TCP uses 0–255 and waits for replies at every ID. See [Bridge routing](302-modbus-bridge.md#bridge-configuration) before forwarding requests.
 
 ### Modbus Server (Slave)
 
@@ -418,13 +418,14 @@ namespace Modbus {
 
         [[nodiscard]] Result begin();
         uint8_t getSlaveId() const;
-        [[nodiscard]] bool setSlaveId(uint32_t id);
+        template<class Id>
+        [[nodiscard]] bool setSlaveId(Id id);
         static constexpr const char* toString(Result result);
     };
 }
 ```
 
-`setSlaveId(id)` waits for current handlers. Call it from an application task. Invalid IDs leave the setting unchanged. An RTU binding limits the configured ID to 0–247. **Configuring a Server with ID 0 accepts all RTU addresses.** An incoming RTU write addressed to 0 is always silent. TCP accepts all Unit IDs independently of this setting.
+`setSlaveId(id)` waits for current handlers. Call it from an application task. Invalid IDs, including boolean values, leave the setting unchanged. An RTU binding limits the configured ID to 0–247. **Configuring a Server with ID 0 accepts all RTU addresses.** An incoming RTU write addressed to 0 is always silent. TCP accepts all Unit IDs independently of this setting.
 
 Handlers run on the interface task and share one Server mutex. The default wait is unlimited. Zero requests an immediate attempt. Contention returns `SLAVE_DEVICE_BUSY` for addressed requests. Multi-word writes stop at the first handler error and retain earlier effects.
 

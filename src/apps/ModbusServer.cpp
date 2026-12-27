@@ -99,13 +99,6 @@ bool Server::acceptsId(uint8_t id) const {
     return count != 0;
 }
 
-bool Server::setSlaveId(uint32_t id) {
-    if (id > UINT8_MAX || !acceptsId(id)) return false;
-    Lock guard(mutex);
-    slaveId = id;
-    return true;
-}
-
 // Startup is single-threaded. Don't admit requests until all bindings exist.
 Server::Result Server::begin() {
     if (ready) return SUCCESS;

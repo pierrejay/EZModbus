@@ -2153,6 +2153,58 @@ void test_function_code_validity() {
     TEST_ASSERT_EQUAL_MESSAGE(ModbusCodec::ERR_INVALID_FC, ModbusCodec::isValidFrame(F), "FC 0x07 not reported as invalid");
 }
 
+void test_codec_rejects_impossible_response_counts() {
+    using namespace Modbus;
+    using namespace ModbusCodec;
+    for (uint8_t fc : {3, 4, 15, 16}) {
+        for (bool tcp : {false, true}) {
+            uint8_t raw[12];
+            ByteBuffer bytes(raw, sizeof(raw));
+            if (tcp) {
+                const uint8_t header[] = {0, 9, 0, 0, 0, uint8_t(fc < 5 ? 3 : 6)};
+                bytes.push_back(header, sizeof(header));
+            }
+            bytes.push_back(1);
+            bytes.push_back(fc);
+            bytes.resize(bytes.size() + (fc < 5 ? 1 : 4));
+            if (!tcp) RTU::appendCRC(bytes);
+            Frame frame;
+            const auto result = tcp ? TCP::decode(bytes, frame, RESPONSE) : RTU::decode(bytes, frame, RESPONSE);
+            TEST_ASSERT_EQUAL(ERR_INVALID_REG_COUNT, result);
+            TEST_ASSERT_EQUAL(RESPONSE, frame.type);
+            TEST_ASSERT_EQUAL(1, frame.slaveId);
+            TEST_ASSERT_EQUAL(fc, frame.fc);
+            TEST_ASSERT_EQUAL(0, frame.regCount);
+        }
+    }
+}
+
+void test_tcp_exception_and_header_buffers() {
+    using namespace Modbus;
+    using namespace ModbusCodec;
+    const uint8_t original[] = {0, 9, 0, 0, 0, 3, 1, 0x83, 2};
+    ByteBuffer input(original, sizeof(original));
+    Frame frame;
+    frame.regAddress = 123;
+    frame.regCount = 7;
+    frame.data[0] = 42;
+    TEST_ASSERT_EQUAL(SUCCESS, TCP::decode(input, frame, RESPONSE));
+    TEST_ASSERT_EQUAL(ILLEGAL_DATA_ADDRESS, frame.exceptionCode);
+    TEST_ASSERT_EQUAL(0, frame.regAddress);
+    TEST_ASSERT_EQUAL(0, frame.regCount);
+    TEST_ASSERT_EQUAL(0, frame.data[0]);
+    TEST_ASSERT_FALSE(TCP::buildException(5, 1, READ_COILS, ILLEGAL_DATA_ADDRESS, input));
+
+    uint8_t raw[9];
+    ByteBuffer output(raw, sizeof(raw));
+    TCP::MBAP header{0x1234, 0, 6, 1};
+    header.writeToBytes(output, SIZE_MAX);
+    TEST_ASSERT_EQUAL(0, output.size());
+    header.writeToBytes(output, 2);
+    TEST_ASSERT_EQUAL(9, output.size());
+    TEST_ASSERT_EQUAL(0x12, output[2]);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_function_code_validity);
@@ -2163,6 +2215,8 @@ int main(void) {
     RUN_TEST(test_codec_read_coils_bytecount_overflow);
     RUN_TEST(test_codec_write_multiple_regcount_validation);
     RUN_TEST(test_codec_exception_edge_cases);
+    RUN_TEST(test_codec_rejects_impossible_response_counts);
+    RUN_TEST(test_tcp_exception_and_header_buffers);
     RUN_TEST(test_frame_getters_large_dstlen);
     RUN_TEST(test_conversion_float_operations);
     RUN_TEST(test_conversion_uint32_operations);

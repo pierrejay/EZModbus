@@ -199,8 +199,7 @@ inline void LOG_FRAME(const Modbus::Frame& frame, const char* desc = nullptr, Ca
 namespace Modbus {
 namespace Debug {
 
-    // If EZMODBUS_DEBUG is not defined, use no-op templates to totally
-    // disable calls to LOG_xxx functions (will not evaluate args)
+    // Arguments are still evaluated. Guard diagnostic-only work with #ifdef EZMODBUS_DEBUG.
 
     template<typename... Args>
     inline void LOG_MSG(Args&&...) {}

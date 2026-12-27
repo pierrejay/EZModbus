@@ -51,6 +51,9 @@ TCP::~TCP() {
  */
 TCP::Result TCP::begin() {
     if (_isInitialized) return Success();
+    // FreeRTOS asserts on unsupported memory (e.g. a TCB in PSRAM).
+    if (!portVALID_TCB_MEM(&_rxTxTaskBuffer) || !portVALID_STACK_MEM(_rxTxTaskStack))
+        return Error(ERR_INIT_FAILED, "invalid static task memory");
 
     if (_tcpHAL.getMode() == ModbusHAL::TCP::CfgMode::UNINIT) {
         return Error(ERR_INIT_FAILED, "HAL not initialized");
@@ -267,7 +270,9 @@ TCP::Result TCP::processReceivedFrame(const ByteBuffer& frameBytes, int socketNu
     Modbus::MsgType msgType = (_role == Modbus::CLIENT) ? Modbus::RESPONSE : Modbus::REQUEST;
 
     auto decRes = ModbusCodec::TCP::decode(frameBytes, decodedFrame, msgType);
-    if (decRes != ModbusCodec::SUCCESS) {
+    // Let the exchange match this reply and report ERR_INVALID_RESPONSE instead of timing out.
+    if (decRes != ModbusCodec::SUCCESS &&
+        !(msgType == Modbus::RESPONSE && decRes == ModbusCodec::ERR_INVALID_REG_COUNT)) {
         // Server: a request we can't decode may still call for an exception (e.g. unsupported
         // function code): hand it to the application, which answers it
         // (MBAP validity & minimum size are guaranteed by fetchSocketData())

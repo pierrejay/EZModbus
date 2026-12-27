@@ -154,6 +154,7 @@ private:
     CfgMode _cfgMode = CfgMode::UNINIT;
     char _cfgIP[16] = {0}; // Enough to hold standard dotted IPv4 string
     uint16_t _cfgPort = 0;
+    uint32_t _bindIP = INADDR_ANY;
 };
 
 } // namespace ModbusHAL

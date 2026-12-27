@@ -4,12 +4,10 @@
 
 ### Hardware
 
-Works with all ESP32 series chip (classic, S2, S3, C3...), single or dual-core.
+EZModbus supports single-core and dual-core ESP32 chips.
 
-**Communication devices:**
-
-* For Modbus RTU, you need an UART to RS485 transceiver such as MAX485, TD321D485, SN75176... (usually, RXD/TXD pins + optional DE pin for flow control connected to a GPIO)
-* For Modbus TCP, as the library is based on the ESP32's TCP stack, it will work with any available network interface. Use either WiFi or any Ethernet chip/module such as W5500 (must be properly initialized prior to create the TCP instance)
+* **Modbus RTU over RS-485** uses a UART and an RS-485 transceiver. Connect RXD and TXD. If the transceiver needs a driver enable (DE) signal, connect DE to a GPIO.
+* **Modbus TCP** uses the ESP32 TCP/IP stack. Initialize your Wi-Fi or Ethernet interface before creating the TCP instance.
 
 ### Environment
 
@@ -20,8 +18,6 @@ Works with all ESP32 series chip (classic, S2, S3, C3...), single or dual-core.
 ## Installation
 
 ### Component Manager installation
-
-The examples in this branch require EZModbus 3.x. To test before the 3.0.0 release, use the [manual installation](#manual-installation-alternative) with a checkout of this branch.
 
 * Add the dependency to your project's `idf_component.yml`:
 

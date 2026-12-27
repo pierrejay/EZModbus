@@ -532,6 +532,9 @@ void tcp_claim_rolls_back_and_rtu_servers_share_by_address() {
     TEST_ASSERT_EQUAL(1, rtu.transmissions);
     TEST_ASSERT_FALSE(both.setSlaveId(250));
     TEST_ASSERT_FALSE(both.setSlaveId(256));
+    TEST_ASSERT_FALSE(both.setSlaveId(uint64_t{1} << 32));
+    TEST_ASSERT_FALSE(both.setSlaveId(-1));
+    TEST_ASSERT_FALSE(both.setSlaveId(false));
     TEST_ASSERT_EQUAL(7, both.getSlaveId());
     TEST_ASSERT_TRUE(both.setSlaveId(9));
     rtu.notifyCallbacks(f, 2);

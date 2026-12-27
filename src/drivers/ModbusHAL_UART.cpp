@@ -39,18 +39,11 @@ UART::UART(uart_port_t uart_num,
       _pin_rx(pin_rx),
       _pin_tx(pin_tx),
       _is_driver_installed(false) {
-        // Reject an out-of-range port (e.g. an unrecognized Arduino HardwareSerial mapped to the
-        // UART_NUM_MAX sentinel, or a bad port number passed directly): begin() will fail cleanly
-        // instead of silently operating on the wrong port.
-        if ((int)_uart_num < 0 || (int)_uart_num >= UART_NUM_MAX) {
-            _config_valid = false;
-            Modbus::Debug::LOG_MSGF("Invalid UART port %d, interface will fail to begin()", (int)_uart_num);
-        }
         // Initialize _current_hw_config with the provided parameters (an invalid config fails begin() too)
         if (isValidConfig(config_flags)) {
             decode_config_flags(config_flags, _current_hw_config.data_bits, _current_hw_config.parity, _current_hw_config.stop_bits);
         } else {
-            _config_valid = false;
+            _formatValid = false;
             Modbus::Debug::LOG_MSGF("Invalid UART config 0x%X, interface will fail to begin()", (unsigned int)config_flags);
         }
         _current_hw_config.baud_rate = baud_rate;
@@ -122,13 +115,17 @@ UART::~UART() {
  */
 esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
     Lock guard(_driver_mutex);
-    if (!_config_valid || _current_hw_config.baud_rate < int(MIN_BAUD_RATE) ||
+    if (unsigned(_uart_num) >= UART_NUM_MAX || !_formatValid ||
+        _current_hw_config.baud_rate < int(MIN_BAUD_RATE) ||
         _current_hw_config.baud_rate > int(MAX_BAUD_RATE)) {
         Modbus::Debug::LOG_MSGF("Port %d invalid (unrecognized Serial, out-of-range port or invalid config), cannot begin", (int)_uart_num);
         return ESP_ERR_INVALID_ARG;
     }
-    if (_is_driver_installed) {
-        Modbus::Debug::LOG_MSGF("Warning: Port %d already initialized. Call end() first.", _uart_num);
+    // Serialize the ownership check through installation across HAL instances.
+    // uart_param_config and uart_set_pin already change the live peripheral.
+    static Mutex startup;
+    Lock starting(startup);
+    if (_is_driver_installed || uart_is_driver_installed(_uart_num)) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -146,14 +143,18 @@ esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
 
     esp_err_t err = uart_param_config(_uart_num, &_current_hw_config);
     if (err != ESP_OK) {
+#ifdef EZMODBUS_DEBUG
         Modbus::Debug::LOG_MSGF("Error: uart_param_config failed for port %d: %s", _uart_num, esp_err_to_name(err));
+#endif
         return err;
     }
 
     int rts_pin_to_set = (has_de && !soft_de) ? (int)_pin_rts_de : UART_PIN_NO_CHANGE;
     err = uart_set_pin(_uart_num, _pin_tx, _pin_rx, rts_pin_to_set, UART_PIN_NO_CHANGE /*CTS*/);
     if (err != ESP_OK) {
+#ifdef EZMODBUS_DEBUG
         Modbus::Debug::LOG_MSGF("Error: uart_set_pin FAILED for port %d with TX:%d RX:%d RTS:%d Error: %s", _uart_num, _pin_tx, _pin_rx, rts_pin_to_set, esp_err_to_name(err));
+#endif
         return err;
     }
 
@@ -162,7 +163,9 @@ esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
                               &_internal_event_queue_handle, 
                               intr_alloc_flags);
     if (err != ESP_OK) {
+#ifdef EZMODBUS_DEBUG
         Modbus::Debug::LOG_MSGF("Error: uart_driver_install failed for port %d: %s", _uart_num, esp_err_to_name(err));
+#endif
         _internal_event_queue_handle = nullptr; 
         return err;
     }
@@ -182,7 +185,9 @@ esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
     if (has_de) {
         err = soft_de ? setupSoftDEUnsafe() : setRS485ModeUnsafe(true);
         if (err != ESP_OK) {
+#ifdef EZMODBUS_DEBUG
             Modbus::Debug::LOG_MSGF("Error: Failed to set up RS485 direction control for port %d: %s", _uart_num, esp_err_to_name(err));
+#endif
             return failInstalled(err);
         }
         Modbus::Debug::LOG_MSGF("Port %d configured for RS485 Half-Duplex with %s DE on pin %d", _uart_num, soft_de ? "soft" : "hw", (int)_pin_rts_de);
@@ -204,17 +209,31 @@ esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
     return ESP_OK;
 }
 
+QueueHandle_t UART::attachRTU() {
+    Lock guard(_driver_mutex);
+    if (_rtuAttached || !_internal_event_queue_handle) return nullptr;
+    _rtuAttached = true;
+    return _internal_event_queue_handle;
+}
+
+void UART::detachRTU() {
+    Lock guard(_driver_mutex);
+    _rtuAttached = false;
+}
+
 /* @brief Deinitialize the UART driver
  */
 void UART::end() {
     Lock guard(_driver_mutex);
     // Nothing to tear down if the driver was never installed (e.g. invalid config / never begun).
     // This also avoids passing the UART_NUM_MAX sentinel to the IDF on destruction.
-    if (!_is_driver_installed) return;
+    if (!_is_driver_installed || _rtuAttached) return;
 
     esp_err_t err = uart_driver_delete(_uart_num);
     if (err != ESP_OK) {
+#ifdef EZMODBUS_DEBUG
         Modbus::Debug::LOG_MSGF("Error: uart_driver_delete failed for port %d: %s", _uart_num, esp_err_to_name(err));
+#endif
     }
     _is_driver_installed = false;
     _soft_de = false;
@@ -271,7 +290,9 @@ size_t UART::write(const uint8_t* buf, size_t size) {
         if (tx_done_err == ESP_ERR_TIMEOUT) {
             Modbus::Debug::LOG_MSGF("Warning: uart_wait_tx_done timed out on port %d after %u ms for %d bytes", _uart_num, unsigned(ms), sent_by_driver);
         } else if (tx_done_err != ESP_OK) {
+#ifdef EZMODBUS_DEBUG
             Modbus::Debug::LOG_MSGF("Error: uart_wait_tx_done failed on port %d: %s", _uart_num, esp_err_to_name(tx_done_err));
+#endif
         } else if ((size_t)sent_by_driver < size) {
             Modbus::Debug::LOG_MSGF("Warning: uart_write_bytes partial write on port %d. Requested %d, sent to buffer %d", _uart_num, size, sent_by_driver);
             result = (size_t)sent_by_driver; // Number of bytes actually written
@@ -335,7 +356,9 @@ esp_err_t UART::setConfigLocked(uint32_t flags) {
     if (!isValidConfig(flags)) return ESP_ERR_INVALID_ARG;
     auto cfg = _current_hw_config;
     decode_config_flags(flags, cfg.data_bits, cfg.parity, cfg.stop_bits);
-    return applyRuntimeConfig(cfg);
+    const auto result = applyRuntimeConfig(cfg);
+    if (result == ESP_OK) _formatValid = true;
+    return result;
 }
 
 esp_err_t UART::setParity(uart_parity_t parity) {
@@ -420,14 +443,7 @@ esp_err_t UART::getBufferedDataLen(size_t* size) const {
 esp_err_t UART::setTimeoutThreshold(uint8_t timeout_threshold) {
     Lock guard(_driver_mutex);
     if (!_is_driver_installed) return ESP_ERR_INVALID_STATE;
-    const auto limit = std::min<unsigned>(MAX_TOUT_THRESH - 1, maxTimeoutBits / symbolBits(_current_hw_config));
-    const auto applied = std::min<unsigned>(timeout_threshold, limit);
-    const auto err = uart_set_rx_timeout(_uart_num, applied);
-    if (err == ESP_OK) {
-        _rx_timeout_threshold = applied;
-        _timeoutInSymbols = true;
-    }
-    return err;
+    return applyTimeoutLocked(_current_hw_config, timeout_threshold, TimeoutUnit::Symbols);
 }
 
 /* @brief Enable RS485 mode on UART driver
@@ -466,21 +482,30 @@ esp_err_t UART::setTimeoutMicroseconds(uint64_t us) {
     Lock guard(_driver_mutex);
     if (!_is_driver_installed) return ESP_ERR_INVALID_STATE;
     const auto target = uint32_t(us > UINT32_MAX ? UINT32_MAX : us);
-    const auto err = applyTimeoutLocked(_current_hw_config, target);
+    return applyTimeoutLocked(_current_hw_config, target, TimeoutUnit::Microseconds);
+}
+
+esp_err_t UART::applyTimeoutLocked(const uart_config_t& cfg, uint32_t target, TimeoutUnit unit) {
+    const auto bits = symbolBits(cfg);
+    const auto symbols = unit == TimeoutUnit::Symbols
+        ? std::min<unsigned>(target, maxTimeoutBits / bits)
+        : timing::rxSymbols(target ? target : timing::silenceUs(cfg.baud_rate), cfg.baud_rate, bits, maxTimeoutBits);
+    const uint8_t applied = std::min<unsigned>(symbols, MAX_TOUT_THRESH - 1);
+    const auto err = uart_set_rx_timeout(_uart_num, applied);
     if (err == ESP_OK) {
-        _timeoutUs = target;
-        _timeoutInSymbols = false;
+        _rx_timeout_threshold = applied;
+        _timeoutTarget = target;
+        _timeoutUnit = unit;
     }
     return err;
 }
 
-esp_err_t UART::applyTimeoutLocked(const uart_config_t& cfg, uint32_t us) {
-    const auto symbols = timing::rxSymbols(us ? us : timing::silenceUs(cfg.baud_rate),
-                                           cfg.baud_rate, symbolBits(cfg), maxTimeoutBits);
-    const uint8_t applied = std::min<unsigned>(symbols, MAX_TOUT_THRESH - 1);
-    const auto err = uart_set_rx_timeout(_uart_num, applied);
-    if (err == ESP_OK) _rx_timeout_threshold = applied;
-    return err;
+// Silence already counted by the UART when it reports an RX timeout.
+uint64_t UART::rxIdleUs() const {
+    Lock guard(_driver_mutex);
+    if (_rx_timeout_threshold <= 0) return 0;
+    return uint64_t(_rx_timeout_threshold) * symbolBits(_current_hw_config) * 1000000
+        / _current_hw_config.baud_rate;
 }
 
 uint64_t UART::getRxFrameGapTimeoutUs() const {
@@ -521,8 +546,7 @@ esp_err_t UART::configureLineLocked(const uart_config_t& cfg) {
     if (err == ESP_OK) err = uart_set_parity(_uart_num, cfg.parity);
     if (err == ESP_OK) err = uart_set_stop_bits(_uart_num, cfg.stop_bits);
     if (err != ESP_OK || _rx_timeout_threshold < 0) return err;
-    if (_timeoutInSymbols) return uart_set_rx_timeout(_uart_num, _rx_timeout_threshold);
-    return applyTimeoutLocked(cfg, _timeoutUs);
+    return applyTimeoutLocked(cfg, _timeoutTarget, _timeoutUnit);
 }
 
 /* @brief Check packed config flags against the IDF values
@@ -612,9 +636,7 @@ uart_port_t UART::serialArduinoToUartPort(const HardwareSerial* serial_ptr) {
     #if SOC_UART_HP_NUM > 2
         if (serial_ptr == &Serial2) return UART_NUM_2;
     #endif
-    // Not one of the global objects: return an out-of-range sentinel so the constructor
-    // flags the config as invalid and begin() fails, rather than silently using UART_NUM_0
-    // (which is usually the console).
+    // begin() rejects this sentinel even after a valid setConfig().
     Modbus::Debug::LOG_MSG("Could not identify Serial UART port (use Serial0/1/2 or the explicit-port constructor)");
     return UART_NUM_MAX;
 }

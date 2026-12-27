@@ -2,7 +2,7 @@
 
 EZModbus includes a comprehensive suite of `Unity`-based unit and integration tests that run on both native environments and real ESP32 hardware. The testing approach follows a progressive validation strategy:
 
-1. **Host tests** cover the codec, Exchange and Server in normal and sanitizer builds.
+1. **Host tests** cover the codec, Exchange and Server in normal, debug and sanitizer builds.
 2. **Server Tests with Mock client (Arduino ESP32)** - Validate register storage and request handling
 3. **Full Client/Server Tests (Arduino ESP32)** - Complete full round-trip tests with the actual EZModbus classes
 
@@ -32,6 +32,10 @@ Each test category ensures key functionality works as expected:
 * `test_rtu_server_loopback` checks two RTU slave IDs, strict and sparse maps, malformed requests, exception replies and recovery.
 * `test_server_loopback` shares a map between RTU and TCP. It reads 125 registers and checks stack headroom with a floating-point formatting handler.
 
+**HAL lifecycle**
+
+* `test_hal_lifecycle` checks UART ownership, recovery from an invalid format and RTU attachment. On boards with PSRAM it also checks that startup rejects unsupported task storage. The test uses UART0 and requires a separate USB console.
+
 **RTU client tests:**
 
 * Sync & async operations
@@ -55,16 +59,17 @@ For more details on the testing methodology, see the `test/` directory of the li
 
 ## Running tests with PlatformIO
 
-The `platformio.ini` file defines host environments (`native`, `native-san`) and one environment
+The `platformio.ini` file defines host environments (`native`, `native-san`, `native-debug`) and one environment
 per hardware board (`s3` and `c6`). Each board environment runs all hardware suites;
 use `-f` to select an individual suite.
 
 It requires [pioarduino](https://github.com/pioarduino)'s `espressif32` platform to be installed before running the tests  (except for the host suites `test_codec`, `test_exchange` and `test_server`), and the ESP32 board to be properly wired & connected via USB to the computer.
 
 ```bash
-# Run codec, Exchange and Server tests on the host (plain, then under AddressSanitizer & UBSan)
+# Run codec, Exchange and Server tests on the host
 pio test -e native
-pio test -e native-san
+pio test -e native-san    # AddressSanitizer and UBSan
+pio test -e native-debug  # Production formatter with a test log sink
 
 # Run all hardware suites on a wired XIAO ESP32-S3 or ESP32-C6
 pio test -e s3

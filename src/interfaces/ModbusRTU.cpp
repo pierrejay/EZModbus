@@ -43,11 +43,14 @@ RTU::~RTU() {
  */
 RTU::Result RTU::begin() {
     if (_isInitialized) return Success();
+    // FreeRTOS asserts on unsupported memory (e.g. a TCB in PSRAM).
+    if (!portVALID_TCB_MEM(&_rxTxTaskBuffer) || !portVALID_STACK_MEM(_rxTxTaskStack))
+        return Error(ERR_INIT_FAILED, "invalid static task memory");
 
     // Get UART event queue from HAL
-    _rxEventQueue = _uartHAL.getRegisteredEventQueue();
+    _rxEventQueue = _uartHAL.attachRTU();
     if (!_rxEventQueue) {
-        return Error(ERR_INIT_FAILED, "UART HAL not ready or void UART event queue");
+        return Error(ERR_INIT_FAILED, "UART HAL not ready or already attached");
     }
 
     // Flush parasitic UART events that occurred before RTU initialization
@@ -143,7 +146,7 @@ TaskHandle_t RTU::getRxTxTaskHandle() {
  * @note Called when the interface is destroyed
  */
 void RTU::beginCleanup() {
-    // Nothing to delete: _rxEventQueue belongs to _uartHAL
+    if (_rxEventQueue) _uartHAL.detachRTU();
     _rxEventQueue = nullptr;
 }
 
@@ -211,7 +214,9 @@ RTU::Result RTU::processReceivedFrame(const ByteBuffer& frameBytes) {
     }
 
     auto decodeResult = ModbusCodec::RTU::decode(frameBytes, receivedFrame, msgType);
-    if (decodeResult != ModbusCodec::SUCCESS) {
+    // Let the exchange match this reply and report ERR_INVALID_RESPONSE instead of timing out.
+    if (decodeResult != ModbusCodec::SUCCESS &&
+        !(msgType == Modbus::RESPONSE && decodeResult == ModbusCodec::ERR_INVALID_REG_COUNT)) {
         // Slave: a request we can't decode (valid CRC) may still call for an exception (e.g.
         // unsupported function code): hand it to the application, which checks the slave ID
         // & answers it. Smallest frame with a CRC: slave ID + FC + CRC (4 bytes)
@@ -263,7 +268,11 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
                 // already in the driver buffer)
                 if (bytesActuallyRead > 0) {
                     _rxBuffer.trim(currentSize + bytesActuallyRead);
-                    _lastRxByteTimeUs = TIME_US(); // Arm the software silence fallback (see rxTxTask)
+                    // A saturated hardware timeout can be shorter than the requested gap.
+                    // Credit only the silence the UART has already measured.
+                    const auto now = TIME_US();
+                    const auto idle = event.timeout_flag ? _uartHAL.rxIdleUs() : 0;
+                    _lastRxByteTimeUs = now - std::min(now, idle);
                     Modbus::Debug::LOG_MSGF("Pulled %d bytes from UART into RX buffer, total %u", bytesActuallyRead, (uint32_t)_rxBuffer.size());
                 }
 
@@ -338,15 +347,16 @@ RTU::Result RTU::handleTxRequest() {
         // Read once: a setter may change it meanwhile (the subtraction would wrap)
         const auto manual = _silenceOverrideUs.load();
         const uint64_t silenceUs = manual ? manual : ModbusHAL::timing::silenceUs(_uartHAL.getBaudrate());
-        uint64_t lastTxElapsedUs = TIME_US() - _lastTxTimeUs;
-        if (lastTxElapsedUs < silenceUs) {
-            uint64_t remainingUs = silenceUs - lastTxElapsedUs;
+        const auto lastActivity = std::max(_lastTxTimeUs, _lastRxByteTimeUs);
+        uint64_t elapsedUs = TIME_US() - lastActivity;
+        if (elapsedUs < silenceUs) {
+            uint64_t remainingUs = silenceUs - elapsedUs;
             if (remainingUs >= 1000) {
                 WAIT_MS(static_cast<uint32_t>(remainingUs / 1000));
             }
-            lastTxElapsedUs = TIME_US() - _lastTxTimeUs;
-            if (lastTxElapsedUs < silenceUs) {
-                WAIT_US(static_cast<uint32_t>(silenceUs - lastTxElapsedUs));
+            elapsedUs = TIME_US() - lastActivity;
+            if (elapsedUs < silenceUs) {
+                WAIT_US(static_cast<uint32_t>(silenceUs - elapsedUs));
             }
         }
 

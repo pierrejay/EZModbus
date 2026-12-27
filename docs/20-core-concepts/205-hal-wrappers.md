@@ -37,6 +37,8 @@ This separation ensures you maintain control over hardware while benefiting from
 * Compatible with both Arduino `HardwareSerial` objects and native ESP-IDF
 * Automatic 3.5T silence detection and DE/RE timing with built-in ESP UART API
 
+Use one UART HAL per physical port and one RTU interface per HAL. Share that interface between Clients. A second owner fails before changing the port or flushing the queue. Destroy the interface before calling `end()`, which leaves an attached port running.
+
 ### UART configuration
 
 `ModbusHAL::UART::Config` selects `ArduinoConfig` in Arduino builds and `IDFConfig` in ESP-IDF builds. You can also use `IDFConfig` explicitly with Arduino.
@@ -128,7 +130,9 @@ Before `begin()`, setters update the startup configuration. On a running port th
 
 ESP-IDF buffers outgoing bytes in a 512-byte TX ring. The UART interrupt can refill the hardware FIFO even when another task runs. Before reporting success, the HAL checks that the ring has drained and the hardware has finished transmitting. This keeps the RTU silence interval and software DE release tied to the end of transmission.
 
-The RTU interface tracks the baud rate automatically. Up to 19200 baud it uses 3.5 character times at 11 bits per character, rounded up to microseconds. Above that it uses 1750 µs. A manual `setSilenceTimeMs()` override survives baud changes. Use `setSilenceTimeBaud()` to restore automatic timing. The RX threshold is expressed in symbols of the configured format and limited by hardware. Long requested gaps may exceed that RX limit. The minimum TX silence is preserved.
+The RTU interface tracks the baud rate automatically. Up to 19200 baud it uses 3.5 character times at 11 bits per character, rounded up to microseconds. Above that it uses 1750 µs. A manual `setSilenceTimeMs()` override survives baud changes. Use `setSilenceTimeBaud()` to restore automatic timing. The RX threshold is expressed in symbols of the configured format and limited by hardware. If the requested gap exceeds that limit, RTU waits for the remaining silence before transmitting.
+
+When using the UART directly, `setTimeoutThreshold()` requests a number of RX symbols. The HAL caps it for each line format. For example, on ESP32-S3 and ESP32-C6, a request for 100 symbols in 8N1 becomes 93 in 8E1 and returns to 100 in 8N1.
 
 !!! warning
     Pause traffic on all peers before changing line settings or RTU silence. Each setter locks independently. A Client wait timeout can leave a transaction running on the bus.
@@ -179,7 +183,9 @@ bool startClientPort() {
 }
 ```
 
-Use a nonzero port and four decimal IPv4 octets without leading zeros. For example, enter `192.168.1.10`. The HAL rejects `192.168.001.010` because lwIP can interpret `010` as octal 8. Short forms, hexadecimal, hostnames and `0.0.0.0` also fail.
+After `stop()`, `begin()` reuses the address and port of the last successful `beginServer()` call. A failed start leaves those settings intact.
+
+For a TCP client, use a nonzero port and four decimal IPv4 octets without leading zeros. For example, enter `192.168.1.10`. The HAL rejects `192.168.001.010` because lwIP can interpret `010` as octal 8. Short forms, hexadecimal, hostnames and `0.0.0.0` also fail.
 
 Startup attempts a connection for up to five seconds. A valid configuration can start even when the peer is offline. Check `isClientConnected()` for connection status. The next request can trigger a reconnect.
 

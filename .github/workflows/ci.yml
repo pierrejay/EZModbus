@@ -53,4 +53,4 @@ jobs:
         run: python3 ci/check_api.py
 
       - name: Run native suites
-        run: pio test -e native -e native-san
+        run: pio test -e native -e native-san -e native-debug

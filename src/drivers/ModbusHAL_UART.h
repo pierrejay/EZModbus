@@ -44,6 +44,8 @@
 #endif
 #endif
 
+namespace ModbusInterface { class RTU; }
+
 namespace ModbusHAL {
 
 class UART {
@@ -196,6 +198,7 @@ public:
     bool isSoftDE() const { Lock guard(_driver_mutex); return _soft_de; }
 
     [[nodiscard]] esp_err_t getBufferedDataLen(size_t* size) const;
+    // The requested symbol count is capped for each line format and restored when it fits.
     [[nodiscard]] esp_err_t setTimeoutThreshold(uint8_t timeout_threshold);
     // Zero selects automatic RTU timing. A positive duration survives baud changes.
     [[nodiscard]] esp_err_t setTimeoutMicroseconds(uint64_t timeout_us);
@@ -217,13 +220,19 @@ private:
     int _pin_tx;
     QueueHandle_t _internal_event_queue_handle = nullptr;
     bool _is_driver_installed = false;
-    bool _config_valid = true; // false if constructed with an unrecognized Serial or out-of-range port
+    bool _formatValid = true;
+    bool _rtuAttached = false;
+    friend class ModbusInterface::RTU;
+    QueueHandle_t attachRTU();
+    void detachRTU();
+    uint64_t rxIdleUs() const;
 
     uint16_t _emptyTxSpace = 0; // IDF versions account for ring overhead differently
     uart_config_t _current_hw_config{};
     int8_t _rx_timeout_threshold = -1; // Applied symbols, or -1 before first configuration
-    bool _timeoutInSymbols = true;
-    uint32_t _timeoutUs = 0;
+    enum class TimeoutUnit : uint8_t { Symbols, Microseconds };
+    TimeoutUnit _timeoutUnit = TimeoutUnit::Symbols;
+    uint32_t _timeoutTarget = 0;
     mutable Mutex _driver_mutex;
 
     bool _soft_de = false; // true when the DE pin is toggled by software (LP-UART); see SOFT_DE_* flags
@@ -239,7 +248,7 @@ private:
     esp_err_t setupSoftDEUnsafe(); // Configure the DE pin as a GPIO output, idle in RX mode
     esp_err_t setConfigLocked(uint32_t flags);
     esp_err_t configureLineLocked(const uart_config_t& cfg);
-    esp_err_t applyTimeoutLocked(const uart_config_t& cfg, uint32_t us);
+    esp_err_t applyTimeoutLocked(const uart_config_t& cfg, uint32_t target, TimeoutUnit unit);
     static void decode_config_flags(uint32_t flags, uart_word_length_t& data_bits, uart_parity_t& parity, uart_stop_bits_t& stop_bits);
 
     #if defined(ARDUINO_ARCH_ESP32)

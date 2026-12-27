@@ -55,7 +55,7 @@ TCP::~TCP() {
 bool TCP::begin() {
     switch (_cfgMode) {
         case CfgMode::SERVER:
-            return beginServer(_cfgPort);
+            return beginServer(_cfgPort, _bindIP);
         case CfgMode::CLIENT:
             return beginClient(_cfgIP, _cfgPort);
         default:
@@ -297,14 +297,13 @@ bool TCP::setupClientSocket(const char* serverIP, uint16_t port) {
 }
 
 bool TCP::beginServer(uint16_t port, uint32_t ip) {
+    if (!portVALID_TCB_MEM(&_tcpTaskBuf) || !portVALID_STACK_MEM(_tcpTaskStack)) return false;
     if (_isRunning) {
         Modbus::Debug::LOG_MSG("Server already running.");
         return false;
     }
     Modbus::Debug::LOG_MSGF("Beginning server on port %u", port);
     _isServer = true;
-    _cfgMode = CfgMode::SERVER; // Config stored when called directly (see interface begin())
-    _cfgPort = port;
 
     if (!setupServerSocket(port, ip)) {
         return false; // Error logged in setupServerSocket
@@ -335,11 +334,16 @@ bool TCP::beginServer(uint16_t port, uint32_t ip) {
         stop(); // Cleanup queue and socket
         return false;
     }
+    // A failed start must leave the last successful binding available to begin().
+    _cfgMode = CfgMode::SERVER;
+    _cfgPort = port;
+    _bindIP = ip;
     Modbus::Debug::LOG_MSG("Server TCP task created and started.");
     return true;
 }
 
 bool TCP::beginClient(const char* serverIP, uint16_t port) {
+    if (!portVALID_TCB_MEM(&_tcpTaskBuf) || !portVALID_STACK_MEM(_tcpTaskStack)) return false;
     if (_isRunning) {
         Modbus::Debug::LOG_MSG("Client already running or server mode active.");
         return false;
@@ -446,12 +450,13 @@ void TCP::runTcpTask() {
         if (!_isRunning) break; // Check flag again after select
 
         if (activity < 0) {
-            if (errno == EINTR) {
+            const int selectError = errno;
+            if (selectError == EINTR) {
                 error_count = 0;  // Normal signal, reset counter
                 continue;
             }
             
-            if (errno == EBADF) {
+            if (selectError == EBADF) {
                 Modbus::Debug::LOG_MSGF("EBADF detected, cleaning dead sockets");
                 cleanupDeadSockets();
                 error_count = 0;  // Reset after cleanup
@@ -459,7 +464,9 @@ void TCP::runTcpTask() {
             }
             
             error_count++;
-            Modbus::Debug::LOG_MSGF("select() error #%d, errno: %d (%s)", error_count, errno, strerror(errno));
+#ifdef EZMODBUS_DEBUG
+            Modbus::Debug::LOG_MSGF("select() error #%d, errno: %d (%s)", error_count, selectError, strerror(selectError));
+#endif
             
             if (error_count >= MAX_SELECT_ERRORS) {
                 Modbus::Debug::LOG_MSGF("Too many select errors, sleeping %lums then retrying...", SELECT_RECOVERY_SLEEP_MS);
@@ -547,9 +554,13 @@ void TCP::runTcpTask() {
             // 2. Handle new connections for server
             if (_isServer && _listenSocket != -1 && FD_ISSET(_listenSocket, &readfds)) {
                 Modbus::Debug::LOG_MSGF("Activity on listen socket %d", _listenSocket);
+#ifdef EZMODBUS_DEBUG
                 sockaddr_in client_addr;
                 socklen_t client_len = sizeof(client_addr);
                 int new_socket = ::accept(_listenSocket, (struct sockaddr*)&client_addr, &client_len);
+#else
+                int new_socket = ::accept(_listenSocket, nullptr, nullptr);
+#endif
 
                 if (new_socket >= 0) {
                     // Set new socket to non-blocking
@@ -565,16 +576,18 @@ void TCP::runTcpTask() {
                         _activeConnIds[_activeSocketCount] = newConnectionIdLocked();
                         _activeLastRxMs[_activeSocketCount] = TIME_MS();
                         _activeSockets[_activeSocketCount++] = new_socket;
+#ifdef EZMODBUS_DEBUG
                         char client_ip[INET_ADDRSTRLEN];
-                        inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, INET_ADDRSTRLEN);
-                        Modbus::Debug::LOG_MSGF("New connection from %s on socket %d. Active clients: %d", client_ip, new_socket, static_cast<int>(_activeSocketCount));
-                    }
-                } else {
-                    if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                         Modbus::Debug::LOG_MSGF("accept() failed on listen socket %d, errno: %d", _listenSocket, errno);
-                         // Potentially a serious issue with the listen socket, consider re-init or stopping.
+                        const char* ip = inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
+                        Modbus::Debug::LOG_MSGF("New connection from %s on socket %d. Active clients: %d", ip ? ip : "?", new_socket, static_cast<int>(_activeSocketCount));
+#endif
                     }
                 }
+#ifdef EZMODBUS_DEBUG
+                else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    Modbus::Debug::LOG_MSGF("accept() failed on listen socket %d, errno: %d", _listenSocket, errno);
+                }
+#endif
             }
  
             // Anti-spin: if select() says OK but no socket has data

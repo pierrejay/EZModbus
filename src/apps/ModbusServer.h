@@ -96,7 +96,16 @@ public:
     [[nodiscard]] Result begin();
     uint8_t getSlaveId() const { return slaveId.load(); }
     // Waits for current handlers. Never call from a handler on this server.
-    [[nodiscard]] bool setSlaveId(uint32_t id);
+    template<class Id>
+    [[nodiscard]] bool setSlaveId(Id id) {
+        static_assert(std::is_integral_v<Id>, "Pass a numeric unit ID");
+        if (std::is_same_v<Id, bool> || static_cast<uint64_t>(id) > UINT8_MAX) return false;
+        const auto unit = static_cast<uint8_t>(id);
+        if (!acceptsId(unit)) return false;
+        Lock guard(mutex);
+        slaveId = unit;
+        return true;
+    }
 
 private:
     bool acceptsId(uint8_t id) const;

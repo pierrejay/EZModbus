@@ -17,7 +17,7 @@
     #ifdef EZMODBUS_DEBUG
         #define EZMODBUS_RTU_TASK_STACK_SIZE 6144
     #else
-        #define EZMODBUS_RTU_TASK_STACK_SIZE 4096
+        #define EZMODBUS_RTU_TASK_STACK_SIZE 4224
     #endif
 #endif
 
@@ -101,7 +101,7 @@ private:
     ModbusHAL::UART& _uartHAL;
     std::atomic<uint32_t> _silenceOverrideUs{0}; // Zero tracks the live baud rate
     uint64_t _lastTxTimeUs = 0; // Last time a frame was sent (used to enforce the silence time for TX)
-    uint64_t _lastRxByteTimeUs = 0; // Last time bytes were pulled into _rxBuffer (frame-gap backstop, see rxTxTask)
+    uint64_t _lastRxByteTimeUs = 0; // Last RX activity, accounting for hardware idle detection
     std::atomic<uint32_t> _isInitialized{0}; // Read by the rxTxTask & the API callers
 
     // Data buffers & protection

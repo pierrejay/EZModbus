@@ -261,7 +261,8 @@ class PDU {
     
     /* @brief Set the PDU of a Modbus::Frame from a byte buffer.
      * @note PDU = FC + data only (no CRC, no slave/Unit ID)
-     * @note If an error occurs, the whole frame is cleared.
+     * @note A structurally complete response with an impossible count retains its
+     *       metadata so the interface can match and reject the pending exchange.
      * @param bytes The byte buffer to set the PDU from
      * @param pdu The Modbus::Frame to set the PDU to
      * @param type The message type
@@ -295,6 +296,8 @@ class PDU {
             if (ec == Modbus::NULL_EXCEPTION || !isValidExceptionCode(ec, type)) {
                 return HandleError(pdu, ERR_INVALID_EXCEPTION);
             }
+            pdu.regAddress = 0;
+            pdu.clearData();
             pdu.exceptionCode = (Modbus::ExceptionCode)ec;
             return SUCCESS;
         }
@@ -427,6 +430,8 @@ class PDU {
                 return HandleError(pdu, ERR_INVALID_FC);
         }
 
+        if (type == Modbus::RESPONSE && !isValidRegisterCount(pdu.regCount, pdu.fc, type))
+            return Error(ERR_INVALID_REG_COUNT);
         return Success();
     }
 
@@ -782,15 +787,9 @@ public:
         size_t pduStartIdx = 1; // Start after the slave ID
         size_t pduLen = bytes.size() - 3; // -2 for CRC, -1 for slave ID
         ByteBuffer pduSlice = bytes.slice(pduStartIdx, pduLen);
-        // Try to decode PDU (will clear the frame if error)
-        Result pduResult = PDU::setFromBytes(pduSlice, frame, type);
-        if (pduResult != SUCCESS) return Error(pduResult);
-
-        // If all is ok, set the slave ID and the message type
         frame.slaveId = rawSlaveId;
         frame.type = type;
-
-        return Success();
+        return PDU::setFromBytes(pduSlice, frame, type);
 
     }
 
@@ -915,7 +914,7 @@ public:
 
         // Write the MBAP to a byte buffer at a given offset from the start
         void writeToBytes(ByteBuffer& bytes, size_t offset) {
-            if (bytes.capacity() < offset + MBAP_SIZE) return;
+            if (offset > bytes.capacity() || bytes.capacity() - offset < MBAP_SIZE) return;
             bytes.write_at(offset + 0, (transactionId >> 8));
             bytes.write_at(offset + 1, (transactionId & 0xFF));
             bytes.write_at(offset + 2, (protocolId >> 8));
@@ -967,15 +966,9 @@ public:
         size_t pduLen = bytes.size() - pduStartOffset; // Full length - MBAP size
         ByteBuffer pduSlice = bytes.slice(pduStartOffset, pduLen);
 
-        // Try to decode PDU (will clear the frame if error)
-        Result pduResult = PDU::setFromBytes(pduSlice, frame, type);
-        if (pduResult != SUCCESS) return Error(pduResult);
-
-        // If all is ok, set the slave ID and the message type
-        frame.type = type;
         frame.slaveId = mbap.unitId;
-
-        return Success();
+        frame.type = type;
+        return PDU::setFromBytes(pduSlice, frame, type);
     }
 
     /* @brief Encode a Modbus frame into a byte buffer.
@@ -1031,7 +1024,7 @@ public:
             ec == Modbus::NULL_EXCEPTION || !Modbus::isValid(ec)) return false;
 
         bytes.clear();
-        bytes.resize(EXCEPTION_FRAME_SIZE); // ensure space and size
+        if (!bytes.resize(EXCEPTION_FRAME_SIZE)) return false;
 
         static constexpr uint16_t PROTO_ID = 0;
         static constexpr uint16_t LEN_PDU  = 3; // UnitID + FC + EC
