@@ -60,7 +60,7 @@ Those methods will set the `data` field of the `Frame` structure from a value or
     * From a buffer: `packCoils(bool* buf, size_t len)`
     * In place: `packCoils(std::initializer_list<bool>)`
 
-Out of convenience, `packCoils` also include overloads for `uint16_t` in addition to `bool`, where any non-zero value will be considered as a `true` state.
+Both `packCoils` and `setCoils` accept `uint16_t` vectors and buffers. Any nonzero value is true. In a braced list use booleans, literal zeros and ones, or an explicit comparison such as `{value != 0}`.
 
 #### After `Frame` initialization
 
@@ -96,9 +96,11 @@ Modbus::Frame request = {
 // From a buffer, after init
 uint16_t values[10] = {100, 101, 102, 103, 104, 105, 106, 107, 108, 109};
 Modbus::Frame request;
-request.setRegisters(values, (sizeof(values) / sizeof(values[0])));
+if (!request.setRegisters(values, 10)) return;
 ...
 ```
+
+Check each setter before sending. A whole-buffer setter updates `regCount`. An empty vector or list clears it. A zero-length pointer call fails and leaves the previous payload intact. Writes at an offset leave the count unchanged.
 
 ### Reading frame data
 
@@ -172,7 +174,7 @@ The conversion API allows you to work directly with common data types (`float`, 
 // Before: Manual approach with raw registers
 uint16_t buffer[2];
 ModbusCodec::floatToRegisters(123.45f, buffer);  // Legacy approach
-frame.setRegisters(buffer, 2);
+if (!frame.setRegisters(buffer, 2)) return;
 
 // After: Direct conversion with endianness control
 frame.clearData();  // Always clear before building a new frame

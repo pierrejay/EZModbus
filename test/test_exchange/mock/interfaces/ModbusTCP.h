@@ -123,7 +123,7 @@ struct TCP : IInterface {
         currentTask = previous;
     }
     Modbus::RequestToken watchExchange(uint32_t id) override;
-    Result sendFrame(const Modbus::Frame& frame, uint32_t id, TxResultCallback, void*) override {
+    Result sendFrame(const Modbus::Frame& frame, uint32_t id) override {
         if (beforeSend) beforeSend();
         replies.push_back({frame, id});
         return SUCCESS;

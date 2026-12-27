@@ -548,7 +548,7 @@ void test_write_##Name##_sync() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -599,7 +599,7 @@ void test_write_##Name##_sync() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -642,7 +642,7 @@ void test_write_##Name##_async() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -700,7 +700,7 @@ void test_write_##Name##_async() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -1547,11 +1547,10 @@ void test_wrong_unit_does_not_release_transaction() {
 struct InjectingSlave : public ModbusInterface::IInterface {
     InjectingSlave() { _role = Modbus::SLAVE; }
     Result begin() override { return SUCCESS; }
-    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override {
+    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) override {
         last = frame;
         lastId = exchangeId;
         answers = answers + 1;
-        if (txCallback) txCallback(SUCCESS, ctx);
         return SUCCESS;
     }
     bool isReady() override { return true; }
@@ -1625,11 +1624,8 @@ void test_direct_send_cannot_bypass_fifo() {
     beginRawServerClient();
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::READ_HOLDING_REGISTERS,
                           .slaveId = TEST_SLAVE_ID, .regAddress = 0, .regCount = 1 };
-    unsigned calls = 0;
-    auto callback = [](ModbusInterface::IInterface::Result, void* ctx) { ++*static_cast<unsigned*>(ctx); };
-    auto result = rawServerClientIfc.sendFrame(req, 0, callback, &calls);
+    auto result = rawServerClientIfc.sendFrame(req, 0);
     TEST_ASSERT_EQUAL(ModbusInterface::IInterface::ERR_INVALID_MSG_TYPE, result);
-    TEST_ASSERT_EQUAL(1, calls);
 }
 
 // Regression: when the client was disconnected, the request was handed to the HAL
@@ -2118,6 +2114,9 @@ void test_server_unencodable_response_exception() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_EXCEPTION");
 
+    using Interface = ModbusInterface::IInterface;
+    static std::atomic<Interface::Result> queued;
+    static std::atomic<Interface::Result> duplicate;
     beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         Modbus::Frame response;
         response.clear();
@@ -2126,14 +2125,19 @@ void test_server_unencodable_response_exception() {
         response.slaveId = request.slaveId;
         response.regAddress = request.regAddress;
         response.regCount = 0; // Invalid: can't be encoded
-        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        queued = isolatedServerIf.sendFrame(response, exchangeId);
+        duplicate = isolatedServerIf.sendFrame(response, exchangeId);
     });
 
+    Modbus::Frame unknown{};
+    unknown.type = Modbus::RESPONSE;
+    TEST_ASSERT_EQUAL(Interface::ERR_SEND_FAILED, isolatedServerIf.sendFrame(unknown, 0));
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
     TEST_ASSERT_TRUE_MESSAGE(sock >= 0, "raw connect to server failed");
 
     // Two requests in a row: the second one must not get SLAVE_DEVICE_BUSY
     for (uint16_t tid = 0x0E11; tid <= 0x0E12; tid++) {
+        queued = duplicate = Interface::NODATA;
         uint8_t req[RAW_READ_HR_REQ_SIZE];
         rawBuildReadHrRequest(req, tid, 0);
         TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
@@ -2142,6 +2146,8 @@ void test_server_unencodable_response_exception() {
 
         TEST_ASSERT_START();
         TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "no exception for an unencodable response");
+        TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
+        TEST_ASSERT_EQUAL(Interface::ERR_SEND_FAILED, duplicate.load());
         TEST_ASSERT_EQUAL_HEX16(tid, rawTid(resp));
         TEST_ASSERT_EQUAL_HEX8(TEST_SLAVE_ID, resp[6]);
         TEST_ASSERT_EQUAL_HEX8(0x83, resp[7]);
@@ -2169,7 +2175,7 @@ void test_server_unanswered_unit_id_0_ends_transaction() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId);
     });
 
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2218,7 +2224,7 @@ void test_server_response_not_sent_to_reused_socket() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xAAAA;
-        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId);
     });
 
     // Client A: request, then disconnect while the application is processing it
@@ -2271,7 +2277,7 @@ void test_server_safety_timeout_spares_queued_response() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = slow ? 0xAAAA : 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId);
     });
 
     int sockA = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2379,7 +2385,9 @@ void test_server_transactions_per_connection() {
     // Answered from this task, the second request first
     ModbusInterface::IInterface::Result sendRes[2] = { ModbusInterface::IInterface::NODATA, ModbusInterface::IInterface::NODATA };
     for (int i = (int)admitted - 1; i >= 0; i--) {
-        sendRes[i] = isolatedServerIf.sendFrame(deferredResponse(deferredAddrs[i]), deferredIds[i], nullptr, nullptr);
+        auto reply = deferredResponse(deferredAddrs[i]);
+        sendRes[i] = isolatedServerIf.sendFrame(reply, deferredIds[i]);
+        reply.data[0] = 0xDEAD; // Reuse it immediately. Only encoded bytes may survive.
     }
     uint8_t respA[RAW_READ_HR_RESP_SIZE];
     uint8_t respB[RAW_READ_HR_RESP_SIZE];
@@ -2388,7 +2396,7 @@ void test_server_transactions_per_connection() {
 
     // A late response to A's transaction, already answered
     const auto lateRes = (admitted > 0)
-        ? isolatedServerIf.sendFrame(deferredResponse(deferredAddrs[0]), deferredIds[0], nullptr, nullptr)
+        ? isolatedServerIf.sendFrame(deferredResponse(deferredAddrs[0]), deferredIds[0])
         : ModbusInterface::IInterface::NODATA;
     vTaskDelay(pdMS_TO_TICKS(200));
     uint8_t extra[RAW_READ_HR_RESP_SIZE];
@@ -2433,7 +2441,7 @@ void test_server_closed_connection_purged() {
             purgeAdmitted.fetch_add(1);
             return;
         }
-        isolatedServerIf.sendFrame(deferredResponse(9), exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(deferredResponse(9), exchangeId);
     });
 
     constexpr size_t N = ModbusInterface::TCP::TX_SLOTS;
@@ -2519,7 +2527,7 @@ void test_hal_server_full_evicts_idle_connection() {
     if (N < 4) TEST_IGNORE_MESSAGE("needs 4 sockets at least");
 
     beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
-        isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId);
     });
     const bool emptyAtStart = waitSocketCount(isolatedServerHal, 0, 2000); // Previous tests' sockets closed
 
@@ -2618,10 +2626,10 @@ void test_server_one_response_per_transaction() {
         response.data[0] = 0xAAAA;
         const auto token = isolatedServerIf.watchExchange(exchangeId);
         const bool open = token.valid();
-        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId);
         watchRevoked = open && !token.valid() && !isolatedServerIf.watchExchange(exchangeId).valid();
         response.data[0] = 0xBBBB;
-        secondResponseResult = isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        secondResponseResult = isolatedServerIf.sendFrame(response, exchangeId);
     });
 
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2667,7 +2675,7 @@ void test_server_rx_reused_socket_mid_frame() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId, nullptr, nullptr);
+        isolatedServerIf.sendFrame(response, exchangeId);
     });
 
     // Client A: start of a header, the interface waits for the rest

@@ -531,7 +531,7 @@ void test_write_##Name##_sync() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -583,7 +583,7 @@ void test_write_##Name##_sync() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -626,7 +626,7 @@ void test_write_##Name##_async() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -685,7 +685,7 @@ void test_write_##Name##_async() { \
         .regAddress = Addr, \
         .regCount = 1, \
         .data = (SingleFC == Modbus::WRITE_COIL) ? \
-                Modbus::packCoils({(uint16_t)TestValue}) : \
+                Modbus::packCoils({(TestValue) != 0}) : \
                 Modbus::packRegisters({(uint16_t)TestValue}), \
         .exceptionCode = Modbus::NULL_EXCEPTION \
     }; \
@@ -1732,20 +1732,15 @@ void test_rx_zero_byte_read_keeps_buffer() {
 // long timeout wrapped around to a short one (264 symbols -> 8 instead of the maximum). The applied
 // threshold is read back from the frame-gap backstop, which includes it.
 void test_uart_long_timeout_saturates() {
-    const uint64_t usPerSymbol = (11ULL * 1000000ULL) / ezm_uart.getBaudrate();
     const uint64_t originalGapUs = ezm_uart.getRxFrameGapTimeoutUs();
-    esp_err_t baseErr = ezm_uart.setTimeoutThreshold(1);
-    const uint64_t baseGapUs = ezm_uart.getRxFrameGapTimeoutUs(); // Threshold of 1 symbol
-    esp_err_t longErr = ezm_uart.setTimeoutMicroseconds(264 * usPerSymbol);
-    const uint64_t appliedSymbols = (ezm_uart.getRxFrameGapTimeoutUs() - baseGapUs) / usPerSymbol + 1;
-    // Restore the interface's threshold
-    ezm_uart.setTimeoutThreshold((originalGapUs - baseGapUs) / usPerSymbol + 1);
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(ESP_OK, baseErr);
-    TEST_ASSERT_EQUAL(ESP_OK, longErr);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(ModbusHAL::UART::MAX_TOUT_THRESH - 1, appliedSymbols, "long timeout not saturated");
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(originalGapUs, ezm_uart.getRxFrameGapTimeoutUs(), "threshold not restored");
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setTimeoutThreshold(ModbusHAL::UART::MAX_TOUT_THRESH - 1));
+    const auto saturated = ezm_uart.getRxFrameGapTimeoutUs();
+    const auto result = ezm_uart.setTimeoutMicroseconds(UINT64_MAX);
+    const auto applied = ezm_uart.getRxFrameGapTimeoutUs();
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, ezm.setSilenceTimeBaud());
+    TEST_ASSERT_EQUAL(ESP_OK, result);
+    TEST_ASSERT_EQUAL_UINT32(saturated, applied);
+    TEST_ASSERT_EQUAL_UINT32(originalGapUs, ezm_uart.getRxFrameGapTimeoutUs());
 }
 
 // Regression: begin(&queue) never wrote the driver's event queue to its parameter. Spare HAL on
@@ -1755,12 +1750,18 @@ void test_uart_begin_returns_event_queue() {
     cfg.uartNum = UART_NUM_0;
     ModbusHAL::UART spare(cfg);
     QueueHandle_t queue = nullptr;
+    const auto preBaud = spare.setBaudrate(38400);
+    const auto preParity = spare.setParity(UART_PARITY_EVEN);
     esp_err_t err = spare.begin(&queue);
     QueueHandle_t registered = spare.getRegisteredEventQueue();
     spare.end();
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(ESP_OK, err);
+    TEST_ASSERT_EQUAL(ESP_OK, preBaud);
+    TEST_ASSERT_EQUAL(ESP_OK, preParity);
+    TEST_ASSERT_EQUAL(38400, spare.getBaudrate());
+    TEST_ASSERT_EQUAL(ModbusHAL::UART::CONFIG_8E1, spare.getConfig());
     TEST_ASSERT_NOT_NULL(registered);
     TEST_ASSERT_EQUAL_PTR_MESSAGE(registered, queue, "event queue not returned");
 }
@@ -1779,10 +1780,21 @@ void test_uart_rejected_setting_keeps_previous() {
     uint32_t baudAfter = spare.getBaudrate();
     esp_err_t configErr = spare.setConfig(0x00FF00FF); // Invalid data bits
     uint32_t configAfter = spare.getConfig();
+    // A raw threshold valid for 8N1 exceeds the hardware limit after switching to 8E2.
+    const auto threshold = spare.setTimeoutThreshold(101);
+    const auto rejected = spare.setConfig(ModbusHAL::UART::CONFIG_8E2);
+    const auto restored = spare.getConfig();
+    uart_parity_t parity{};
+    const auto readBack = uart_get_parity(UART_NUM_0, &parity);
     spare.end();
 
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL(ESP_OK, beginErr);
+    TEST_ASSERT_EQUAL(ESP_OK, threshold);
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, rejected);
+    TEST_ASSERT_EQUAL(configBefore, restored);
+    TEST_ASSERT_EQUAL(ESP_OK, readBack);
+    TEST_ASSERT_EQUAL(UART_PARITY_DISABLE, parity);
     TEST_ASSERT_NOT_EQUAL_MESSAGE(ESP_OK, baudErr, "1 baud accepted by the driver");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(baudBefore, baudAfter, "rejected baud rate kept");
     TEST_ASSERT_NOT_EQUAL_MESSAGE(ESP_OK, configErr, "invalid config accepted by the driver");
@@ -1792,6 +1804,101 @@ void test_uart_rejected_setting_keeps_previous() {
 // ===================================================================================
 // RUNTIME UART RECONFIGURATION TESTS
 // ===================================================================================
+
+void test_runtime_uart_first_frame() {
+    using Uart = ModbusHAL::UART;
+    const auto baud = ezm_uart.getBaudrate();
+    auto checkLink = [] {
+        uint16_t value = 0;
+        TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS,
+            client.read(TEST_SLAVE_ID, Modbus::HOLDING_REGISTER, READ_HOLDING_ADDR, 1, &value));
+        TEST_ASSERT_EQUAL(MBT_INIT_HOLDING_REGISTER_VALUE(READ_HOLDING_ADDR), value);
+    };
+    const uint32_t rates[] = {38400, 115200, 9600, 115200, 38400, baud};
+    for (uint32_t rate : rates) {
+        TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(rate));
+        TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setBaudrate(rate));
+        checkLink();
+        const auto applied = ezm_uart.getRxFrameGapTimeoutUs();
+        TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, ezm.setSilenceTimeBaud());
+        TEST_ASSERT_EQUAL_UINT32(applied, ezm_uart.getRxFrameGapTimeoutUs());
+    }
+    const auto cfg = ezm_uart.getConfig();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(115200));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setBaudrate(115200));
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setParity(UART_PARITY_EVEN));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setParity(UART_PARITY_EVEN));
+    TEST_ASSERT_EQUAL(Uart::CONFIG_8E1, ezm_uart.getConfig());
+    checkLink();
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, ezm.setSilenceTimeMs(9));
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setStopBits(UART_STOP_BITS_2));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setStopBits(UART_STOP_BITS_2));
+    TEST_ASSERT_EQUAL(Uart::CONFIG_8E2, ezm_uart.getConfig());
+    checkLink();
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, ezm.setSilenceTimeMs(9));
+    // Exercise seven-bit configuration, then restore eight bits for binary RTU.
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setDataBits(UART_DATA_7_BITS));
+    TEST_ASSERT_EQUAL(Uart::CONFIG_7E2, ezm_uart.getConfig());
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setDataBits(UART_DATA_8_BITS));
+    checkLink();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(38400));
+    const auto manual = ezm_uart.getRxFrameGapTimeoutUs();
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, ezm.setSilenceTimeMs(9));
+    TEST_ASSERT_EQUAL_UINT32(manual, ezm_uart.getRxFrameGapTimeoutUs());
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setConfig(cfg));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setConfig(cfg));
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(baud));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setBaudrate(baud));
+    checkLink();
+    TEST_ASSERT_EQUAL(ModbusInterface::RTU::SUCCESS, ezm.setSilenceTimeBaud());
+}
+
+// A short broadcast fits in the FIFO. With an IDF TX ring on dual-core S3,
+// uart_wait_tx_done could see idle before the first byte left the ring.
+// No device response is involved, so completion must cover the wire time.
+void test_short_broadcast_waits_for_tx() {
+    const auto baud = ezm_uart.getBaudrate();
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(9600));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setBaudrate(9600));
+    const uint16_t value = serverHoldingRegisters[BROADCAST_START_ADDR];
+    int64_t shortest = INT64_MAX;
+    for (int i = 0; i < 4; ++i) {
+        const auto start = esp_timer_get_time();
+        const auto result = client.write(BROADCAST_SLAVE_ID, Modbus::HOLDING_REGISTER,
+                                         BROADCAST_START_ADDR, 1, &value);
+        const auto elapsed = esp_timer_get_time() - start;
+        TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
+        if (elapsed < shortest) shortest = elapsed;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+    TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setBaudrate(baud));
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(baud));
+    // FC06 is 8 bytes of 8N1 at 9600 baud (8333 us). Allow clock tolerance.
+    TEST_ASSERT_TRUE_MESSAGE(shortest >= 8100, "broadcast completed before transmission");
+}
+
+void test_long_tx_at_low_baud() {
+    const auto baud = ezm_uart.getBaudrate();
+    if (mbt_uart.isSoftDE()) {
+        TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setRS485Mode(false));
+        TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setConfig(mbt_uart.getConfig()));
+        TEST_ASSERT_FALSE(mbt_uart.isSoftDE());
+        TEST_ASSERT_EQUAL(ESP_OK, mbt_uart.setRS485Mode(true));
+        TEST_ASSERT_TRUE(mbt_uart.isSoftDE());
+    }
+    // The C6 LP-UART cannot run this slowly. Time the HP transmitter alone.
+    uint8_t bytes[255]{};
+    for (uint32_t rate : {2400u, 1200u}) {
+        TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(rate));
+        const int64_t start = esp_timer_get_time();
+        const auto sent = ezm_uart.write(bytes, sizeof(bytes));
+        const auto elapsed = esp_timer_get_time() - start;
+        TEST_ASSERT_EQUAL(sizeof(bytes), sent);
+        TEST_ASSERT_TRUE(elapsed >= int64_t(sizeof(bytes)) * 9500000 / rate);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    TEST_ASSERT_EQUAL(ESP_OK, ezm_uart.setBaudrate(baud));
+}
 
 void test_runtime_uart_reconfig() {
     Modbus::Logger::logln();
@@ -2101,16 +2208,9 @@ void setup() {
     RUN_TEST(test_helper_read_uint16_coils);
     RUN_TEST(test_helper_write_uint16_holding_registers);
     RUN_TEST(test_helper_write_uint16_coils);
-    RUN_TEST(test_helper_read_uint8_clamp);
-    RUN_TEST(test_helper_read_int8_clamp);
-    RUN_TEST(test_helper_write_uint8);
-    RUN_TEST(test_helper_write_int8_negative_clamp);
-    RUN_TEST(test_helper_write_uint32_clamp);
-    RUN_TEST(test_helper_write_int32_clamp);
-    RUN_TEST(test_helper_write_int32_negative_clamp);
     RUN_TEST(test_helper_read_bool_coils);
     RUN_TEST(test_helper_write_bool_coils);
-    RUN_TEST(test_helper_write_bool_registers);
+    RUN_TEST(test_helper_rejects_bool_registers);
     RUN_TEST(test_helper_exception_illegal_address);
     RUN_TEST(test_helper_exception_vs_transport_error);
     RUN_TEST(test_helper_invalid_regtype);
@@ -2118,7 +2218,6 @@ void setup() {
     RUN_TEST(test_helper_qty_zero);
     RUN_TEST(test_helper_write_readonly_regtype);
     RUN_TEST(test_helper_write_oversized_qty);
-    RUN_TEST(test_helper_write_nan_rejected);
 
     // RX robustness tests
     RUN_TEST(test_rx_zero_byte_read_keeps_buffer);
@@ -2128,6 +2227,9 @@ void setup() {
 
     // Runtime reconfiguration tests
     RUN_TEST(test_runtime_uart_reconfig);
+    RUN_TEST(test_runtime_uart_first_frame);
+    RUN_TEST(test_short_broadcast_waits_for_tx);
+    RUN_TEST(test_long_tx_at_low_baud);
 
     // Lifecycle (last: destroys & recreates the shared interface)
     RUN_TEST(test_destroy_while_transmitting);

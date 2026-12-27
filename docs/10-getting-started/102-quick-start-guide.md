@@ -48,10 +48,10 @@ void loop() {
   // Read one holding register synchronously (waits until response or timeout)
   auto result = client.read(SLAVE_ID, Modbus::HOLDING_REGISTER, REG_ADDRESS, 1, &value, &excep);
 
-  if (result != Modbus::Client::SUCCESS) {
-    Serial.println("Communication error (timeout, transmission failed, etc.)");
-  } else if (excep) {
+  if (result == Modbus::Client::ERR_EXCEPTION) {
     Serial.printf("Modbus exception: %s\n", Modbus::toString(excep));
+  } else if (result != Modbus::Client::SUCCESS) {
+    Serial.println(Modbus::Client::toString(result));
   } else {
     Serial.printf("Register %d value: %d\n", REG_ADDRESS, value);
   }

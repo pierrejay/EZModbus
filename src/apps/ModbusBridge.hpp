@@ -89,7 +89,7 @@ private:
     static void completed(Exchange::Result result, const Frame* reply, void* ctx) {
         auto& slot = *static_cast<Relay*>(ctx);
         if (!slot.upstream.valid() || isBroadcastId(slot.frame.slaveId)) return;
-        if (reply) slot.server->sendFrame(*reply, slot.upstream.id, nullptr, nullptr);
+        if (reply) slot.server->sendFrame(*reply, slot.upstream.id);
         else if (result != Exchange::CANCELLED) {
             const bool pathError = result == Exchange::ERR_TX_FAILED || result == Exchange::ERR_INVALID_FRAME;
             reject(*slot.server, slot.frame, slot.upstream,
@@ -105,7 +105,7 @@ private:
         error.slaveId = request.slaveId;
         error.fc = request.fc;
         error.exceptionCode = code;
-        server.sendFrame(error, token.id, nullptr, nullptr);
+        server.sendFrame(error, token.id);
     }
 };
 

@@ -4,7 +4,7 @@ name: CI
 # the checked-out library sources, across a matrix of ESP-IDF versions and chip
 # targets. Each leg runs inside the official espressif/idf container (IDF +
 # toolchains pre-installed), invoking the same ci/build_examples.sh used locally.
-# The host codec suite runs too, plain and under ASan/UBSan.
+# The host job also checks the public C++ API and runs all native suites.
 
 on:
   push:
@@ -37,7 +37,7 @@ jobs:
           command: bash ci/build_examples.sh ${{ matrix.target }}
 
   native-tests:
-    name: Host codec tests (plain & sanitizers)
+    name: C++ API and host tests (plain & sanitizers)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,5 +49,8 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio
 
-      - name: Run codec suite
+      - name: Check accepted and rejected C++ calls
+        run: python3 ci/check_api.py
+
+      - name: Run native suites
         run: pio test -e native -e native-san

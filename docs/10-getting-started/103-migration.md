@@ -2,7 +2,28 @@
 
 Clients and Bridges can now take turns on the same RTU or TCP interface. **The upgrade steps are the same for applications using 1.2.1 or 2.0.0.**
 
-Existing `read()`, `write()`, blocking `sendRequest(req, reply)`, Client callback calls and `Bridge(a, b)` still work. If you run a Server, declare its map before startup.
+## Check Client helpers first
+
+**A refused `read()` or `write()` now returns `Client::ERR_EXCEPTION`**, even without the optional exception pointer. Previously this returned `SUCCESS`. Existing code that treats every error as a broken connection can now retry a rejected write or reconnect unnecessarily. Handle the exception first.
+
+```cpp
+uint16_t value{};
+Modbus::ExceptionCode detail{};
+auto result = client.read(1, Modbus::HOLDING_REGISTER, 12, 1, &value, &detail);
+if (result == Modbus::Client::ERR_EXCEPTION) {
+    // The device or gateway returned a Modbus exception. Inspect detail.
+} else if (result != Modbus::Client::SUCCESS) {
+    // Inspect the local or transport error before deciding whether to retry.
+} else {
+    // Use value here.
+}
+```
+
+A failed read leaves the destination unchanged. The optional detail is `NULL_EXCEPTION` on all other results. Raw `sendRequest()` and Client callbacks still report transport success for a valid exception frame. Inspect its `exceptionCode`.
+
+Use `uint16_t` buffers for registers and `bool` or `uint16_t` for bits. The helpers no longer clamp or truncate arithmetic values. For example, to read a signed register, read the raw word and decode it with `Frame::getInt16()`. For a float, read two registers and use `Frame::getFloat()` with the device’s byte order.
+
+For `setCoils()` and `packCoils()`, change `{value}` to `{value != 0}` for integer variables. Lists such as `{1, 0}` now compile unambiguously. Check the return value of `setCoils()` and `setRegisters()` before sending.
 
 ## Server
 
@@ -23,6 +44,10 @@ Modbus::Server server(rtu, words, 7);
 A TCP server interface accepts one responder, either a Server or a Bridge.
 
 **Multiple writes stop at the first handler error.** Earlier writes remain applied. See the [complete Server example](../30-how-to-guides/301-modbus-server-slave.md).
+
+## UART
+
+Live changes preserve automatic or manual RTU silence. Keep using the individual UART setters or `setConfig()` between transactions. The unused UART pattern detection methods were removed. See [runtime configuration](../20-core-concepts/205-hal-wrappers.md).
 
 ## Client and Bridge
 
@@ -46,4 +71,5 @@ With `Client(bus, 500)`, a silent device can still occupy the bus for 1000 ms. T
 The Client timeout only applies to blocking calls. Keep the [callback context](../30-how-to-guides/300-modbus-client-master.md#important-note-about-variable-lifetime) alive until the callback finishes or the Client destructor returns. Check the device state before retrying a timed-out write.
 
 !!! note "Custom interfaces only"
-    If you implement `IInterface`, see the [transport changes](../30-how-to-guides/399-api-reference.md#common-interface-api).
+    The unused `ModbusHAL::TCP::TCPMsg` type was removed and RX queue storage is private.
+    Implement `sendFrame(response, exchangeId)` without a TX callback or context. Remove `waitTxCallbackDone()`. Client callbacks are unchanged. See the [transport changes](../30-how-to-guides/399-api-reference.md#common-interface-api).

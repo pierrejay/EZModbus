@@ -19,6 +19,16 @@ Client::Result Client::begin() {
     return SUCCESS;
 }
 
+// Helpers report a refused operation even when the caller omits detail.
+// Raw sendRequest preserves transport success and the full exception frame.
+Client::Result Client::transfer(Frame& frame, ExceptionCode* detail) {
+    const auto result = sendRequest(frame, frame);
+    if (result != SUCCESS) return Error(result);
+    if (frame.exceptionCode == NULL_EXCEPTION) return SUCCESS;
+    if (detail) *detail = frame.exceptionCode;
+    return ERR_EXCEPTION;
+}
+
 bool Client::isReady() {
     return _isInitialized && _interface.available(_slot);
 }

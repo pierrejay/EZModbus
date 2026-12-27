@@ -20,7 +20,8 @@ public:
         ERR_INVALID_RESPONSE, ERR_NOT_INITIALIZED, ERR_INIT_FAILED,
         ERR_CONNECTION_LOST, // TX completed, the outcome on the device is unknown
         ERR_WAIT_TIMEOUT,     // Caller detached, a committed write may still execute
-        CANCELLED             // Upstream transaction expired before TX
+        CANCELLED,            // Upstream transaction expired before TX
+        ERR_EXCEPTION         // Client read/write only. Raw exchanges deliver the response.
     };
     using ResponseCallback = void (*)(Result, const Frame*, void*);
 

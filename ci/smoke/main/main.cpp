@@ -13,7 +13,6 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
 #include <atomic>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -138,7 +137,7 @@ static int nbFails = 0;
           "%s: %s / exception 0x%02X", what, ModbusClient::toString(res), (unsigned)(exc))
 
 #define CHECK_EXC(res, exc, expected, what) \
-    CHECK((res) == ModbusClient::SUCCESS && (exc) == (expected), \
+    CHECK((res) == ModbusClient::ERR_EXCEPTION && (exc) == (expected), \
           "%s: %s / exception 0x%02X (expected 0x%02X)", what, ModbusClient::toString(res), (unsigned)(exc), (unsigned)(expected))
 
 static void section(const char* name) { printf("-- %s\n", name); }
@@ -257,8 +256,8 @@ static void testReadWrite(ModbusClient& c, const char* path) {
 
     // Multi-register Word behind handlers, raw Frame API
     Modbus::Frame req = { .type = Modbus::REQUEST, .fc = Modbus::WRITE_MULTIPLE_REGISTERS,
-                          .slaveId = SLAVE_ID, .regAddress = HR32_ADDR, .regCount = 2 };
-    req.setRegisters({ 0x1234, 0x5678 });
+                          .slaveId = SLAVE_ID, .regAddress = HR32_ADDR };
+    if (!req.setRegisters({ 0x1234, 0x5678 })) { CHECK(false, "build register request"); return; }
     Modbus::Frame rsp;
     res = c.sendRequest(req, rsp);
     CHECK_OK(res, rsp.exceptionCode, "write 32-bit Word");
@@ -270,50 +269,78 @@ static void testReadWrite(ModbusClient& c, const char* path) {
     // Exceptions
     res = c.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 1000, 1, regs, &exc);
     CHECK_EXC(res, exc, Modbus::ILLEGAL_DATA_ADDRESS, "read undefined register");
-    req = { .type = Modbus::REQUEST, .fc = Modbus::WRITE_REGISTER, .slaveId = SLAVE_ID, .regAddress = 1000, .regCount = 1 };
-    req.setRegisters({ 1 });
+    req = { .type = Modbus::REQUEST, .fc = Modbus::WRITE_REGISTER, .slaveId = SLAVE_ID, .regAddress = 1000 };
+    if (!req.setRegisters({ 1 })) { CHECK(false, "build register request"); return; }
     res = c.sendRequest(req, rsp);
-    CHECK_EXC(res, rsp.exceptionCode, Modbus::ILLEGAL_DATA_ADDRESS, "write undefined register");
+    CHECK(res == ModbusClient::SUCCESS && rsp.exceptionCode == Modbus::ILLEGAL_DATA_ADDRESS,
+          "raw write exception: %s / 0x%02X", ModbusClient::toString(res), (unsigned)rsp.exceptionCode);
 }
 
-// Every arithmetic type through read<T> / write<T>
-template<typename T>
-static void roundTrip(ModbusClient& c, const char* name, const T (&values)[3]) {
-    Modbus::ExceptionCode exc;
-    T back[3] = {};
-    ModbusClient::Result res = c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 3, values, &exc);
-    CHECK_OK(res, exc, name);
-    res = c.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 3, back, &exc);
-    CHECK_OK(res, exc, name);
-    for (int i = 0; i < 3; i++) CHECK(back[i] == values[i], "%s value %d", name, i);
+// A runnable task at the same priority can defer a FIFO refill until the
+// next tick. At 100 Hz this is longer than the RTU inter-frame silence.
+static std::atomic<bool> loadActive{false};
+
+static void competeForCpu(void*) {
+    while (loadActive.load()) {
+        const auto start = xTaskGetTickCount();
+        while (loadActive.load() && xTaskGetTickCount() - start < pdMS_TO_TICKS(500)) {
+            // Stay runnable. Periodically leave time for the idle watchdog.
+        }
+        vTaskDelay(2);
+    }
+    vTaskDelete(nullptr);
+}
+
+static void testLongRtuFramesUnderLoad() {
+    section("long RTU frames under CPU load");
+    ModbusClient local(rtuMaster);
+    const auto init = local.begin();
+    CHECK(init == ModbusClient::SUCCESS, "RTU client init");
+    if (init != ModbusClient::SUCCESS) return;
+    uint16_t words[125]{};
+    loadActive = true;
+    const auto started = xTaskCreate(competeForCpu, "rtuLoad", 2048, nullptr,
+                                     uxTaskPriorityGet(rtuMaster.getRxTxTaskHandle()), nullptr);
+    CHECK(started == pdPASS, "CPU load task creation");
+    for (unsigned round = 1; round <= 6; ++round) {
+        for (unsigned i = 0; i < 123; ++i) words[i] = (round << 8) | i;
+        auto result = local.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 0, 123, words);
+        CHECK(result == ModbusClient::SUCCESS, "FC16 under load (%s)", ModbusClient::toString(result));
+        memset(words, 0, sizeof(words));
+        result = local.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 0, 125, words);
+        CHECK(result == ModbusClient::SUCCESS, "FC03 under load (%s)", ModbusClient::toString(result));
+        if (result != ModbusClient::SUCCESS) continue;
+        bool valid = true;
+        for (unsigned i = 0; i < 123; ++i) valid &= words[i] == ((round << 8) | i);
+        CHECK(valid, "wrong FC16/FC03 data under load");
+    }
+    loadActive = false;
 }
 
 static void testTypes(ModbusClient& c) {
-    section("read<T> / write<T>");
-    roundTrip<bool>(c, "bool", { true, false, true });
-    roundTrip<int8_t>(c, "int8_t", { 0, 1, 127 });
-    roundTrip<uint8_t>(c, "uint8_t", { 0, 128, 255 });
-    roundTrip<int16_t>(c, "int16_t", { 0, 1000, 32767 });
-    roundTrip<uint16_t>(c, "uint16_t", { 0, 1, 65535 });
-    roundTrip<int32_t>(c, "int32_t", { 0, 2, 65535 });
-    roundTrip<uint32_t>(c, "uint32_t", { 0, 3, 65535 });
-    roundTrip<float>(c, "float", { 0.0f, 4.0f, 65535.0f });
-    roundTrip<double>(c, "double", { 0.0, 5.0, 65535.0 });
-
-    // Clamping: negative -> 0, above 16 bits -> 65535, register above T -> T max
+    section("Client buffers and explicit Frame conversions");
     Modbus::ExceptionCode exc;
-    const int32_t wide[2] = { -5, 70000 };
-    ModbusClient::Result res = c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 2, wide, &exc);
-    CHECK_OK(res, exc, "clamped write");
-    CHECK(hrs[50].load() == 0 && hrs[51].load() == 65535, "clamped write: %u %u", hrs[50].load(), hrs[51].load());
-    int8_t narrow[2];
-    res = c.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 2, narrow, &exc);
-    CHECK_OK(res, exc, "clamped read");
-    CHECK(narrow[0] == 0 && narrow[1] == 127, "clamped read: %d %d", narrow[0], narrow[1]);
+    const uint16_t coilsIn[] = {0, 1, 65535};
+    bool coilsOut[3]{};
+    auto res = c.write(SLAVE_ID, Modbus::COIL, 50, 3, coilsIn, &exc);
+    CHECK_OK(res, exc, "uint16_t coils");
+    res = c.read(SLAVE_ID, Modbus::COIL, 50, 3, coilsOut, &exc);
+    CHECK_OK(res, exc, "bool coils");
+    CHECK(!coilsOut[0] && coilsOut[1] && coilsOut[2], "nonzero coils");
 
-    // Refused before sending
-    const float notANumber = NAN;
-    CHECK(c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 1, &notANumber, &exc) == ModbusClient::ERR_INVALID_FRAME, "NaN write accepted");
+    Modbus::Frame words;
+    words.regCount = 3;
+    CHECK(words.setInt16(-5, 0) == 1 && words.setFloat(12.5f, 1) == 2, "encode values");
+    res = c.write(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 3, words.data.data(), &exc);
+    CHECK_OK(res, exc, "write words");
+    CHECK(hrs[50].load() == 0xfffb && hrs[51].load() == 0x4148 && hrs[52].load() == 0, "wire words");
+    words.data.fill(0);
+    res = c.read(SLAVE_ID, Modbus::HOLDING_REGISTER, 50, 3, words.data.data(), &exc);
+    CHECK_OK(res, exc, "read words");
+    int16_t signedValue{};
+    float realValue{};
+    CHECK(words.getInt16(signedValue, 0) && signedValue == -5, "signed register");
+    CHECK(words.getFloat(realValue, 1) && realValue == 12.5f, "float register pair");
 }
 
 static SemaphoreHandle_t asyncDone;
@@ -469,6 +496,7 @@ extern "C" void app_main(void) {
     testAsync(tcpGw, "TCP -> bridge -> RTU");
     testDirectTimeout();
     testGatewayTimeout();
+    testLongRtuFramesUnderLoad();
     testBurst();
 
     printf("   unused stack (bytes) app=%lu RTU=%lu TCP=%lu\n",

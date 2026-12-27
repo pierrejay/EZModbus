@@ -118,14 +118,6 @@ namespace ModbusInterface {
             return SUCCESS;
         }
 
-        /* @brief TX result callback type
-         * @param result The result of the TX operation
-         * @param ctx Internal context pointer
-         * @note Called from rxTxTask context when TX operation completes, or from the caller of
-         *       sendFrame() when it fails at once
-         */
-        using TxResultCallback = void (*)(Result result, void* ctx);
-
         virtual ~IInterface() = default;
         
         /* @brief Initialize the interface
@@ -133,10 +125,9 @@ namespace ModbusInterface {
          */
         virtual Result begin() = 0;
 
-        // Server replies use the ID supplied to the receive callback. A supplied
-        // TX callback runs exactly once, including on immediate failure.
-        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId,
-                                 TxResultCallback txCallback = nullptr, void* ctx = nullptr) = 0;
+        // The interface owns the encoded reply on return. ERR_INVALID_FRAME can
+        // also mean a fallback exception was queued. Never retry that exchange.
+        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
 
         /* @brief Check if the interface is ready to transmit a frame
          * @return true if the interface is ready, false otherwise
@@ -180,12 +171,6 @@ namespace ModbusInterface {
          * @note Default: true (interfaces without transactions)
          */
         virtual bool isExchangeOpen(uint32_t exchangeId) { return true; }
-
-        /* @brief Wait until no TX result callback registered with a context is pending or running
-         * @param ctx The context passed to sendFrame() (application destruction)
-         * @note Default implementation for interfaces calling TX callbacks from sendFrame() only
-         */
-        virtual void waitTxCallbackDone(void* ctx) {};
 
         /* @brief Get the role of the interface
          * @return The role of the interface

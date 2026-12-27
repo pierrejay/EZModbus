@@ -105,7 +105,7 @@ void reject_partial_word_before_any_write() {
     uint16_t partial[] = {9, 20};
     ExceptionCode exc;
     const auto previous = mode.load();
-    TEST_ASSERT_EQUAL(Client::SUCCESS, tcpClient.write(7, HOLDING_REGISTER, 3, 2, partial, &exc));
+    TEST_ASSERT_EQUAL(Client::ERR_EXCEPTION, tcpClient.write(7, HOLDING_REGISTER, 3, 2, partial, &exc));
     TEST_ASSERT_EQUAL(Modbus::ILLEGAL_DATA_ADDRESS, exc);
     TEST_ASSERT_EQUAL(previous, mode.load());
 }
@@ -114,7 +114,7 @@ void stop_after_rejected_limits() {
     uint16_t invalid[] = {3, 40, 20, 7};
     ExceptionCode exc;
     const auto previous = relay.load();
-    TEST_ASSERT_EQUAL(Client::SUCCESS, tcpClient.write(7, HOLDING_REGISTER, 3, 4, invalid, &exc));
+    TEST_ASSERT_EQUAL(Client::ERR_EXCEPTION, tcpClient.write(7, HOLDING_REGISTER, 3, 4, invalid, &exc));
     TEST_ASSERT_EQUAL(Modbus::ILLEGAL_DATA_VALUE, exc);
     TEST_ASSERT_EQUAL(3, mode.load());
     TEST_ASSERT_EQUAL(previous, relay.load());
