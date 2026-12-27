@@ -13,6 +13,6 @@ C++ / FreeRTOS Modbus library for ESP32 with a user-friendly & thread-safe API:
 
 ## Documentation
 
-[Upgrading EZModbus](https://github.com/pierrejay/EZModbus/blob/v3.0.0-rc3/docs/10-getting-started/103-migration.md) covers the Client, Server and Bridge changes.
+[Upgrading EZModbus](docs/10-getting-started/103-migration.md) covers the Client, Server and Bridge changes.
 
 The full documentation is available on [Read the Docs](https://ezmodbus.readthedocs.io/) and in the repository’s `docs/` directory.

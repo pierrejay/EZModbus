@@ -46,6 +46,11 @@ bool startBridge() {
 
 ## Bridge configuration
 
+!!! warning "Use the Bridge as the only responder on its RTU server segment"
+    The Bridge listens to every valid slave address. Another slave’s FC05 or FC06 reply echoes the request, so the Bridge can forward the same write twice. On the RTU master side, the Bridge can talk to multiple slaves.
+
+The Bridge forwards IDs 1–247 unchanged. IDs 248–255 pass through a TCP → TCP Bridge. For TCP → RTU they return `GATEWAY_PATH_UNAVAILABLE` (0x0A) without serial transmission. An RTU input ignores them. [ID 0](300-modbus-client-master.md#handling-broadcast-requests) depends on both transports.
+
 | Incoming → outgoing | Address or Unit ID 0 |
 | --- | --- |
 | TCP → RTU | Return `GATEWAY_PATH_UNAVAILABLE` (0x0A) for a read or write. Nothing reaches the serial bus. |
@@ -92,6 +97,6 @@ Modbus::Client local(rtuIface, 1000);
 
 The TCP server safety timeout includes time in the queue and connection setup. One downstream TCP reconnect can take 5 seconds, the entire default safety interval. An expired upstream transaction can therefore receive no gateway exception. Configure the upstream budget to cover expected queueing, connection setup and the device response.
 
-A disconnect or expired upstream TCP transaction revokes a queued unicast. The interface checks again after a downstream TCP reconnect. Once committed, a write may execute even if the upstream peer has gone away. RTU has no disconnect signal or transaction ID. Allow enough time for the complete operation before issuing another request.
+When the Bridge detects an upstream TCP disconnect or transaction expiry, it revokes any queued request for that transaction. The interface checks again after a downstream TCP reconnect. Once committed, a write may execute even if the upstream peer has gone away. RTU has no disconnect signal or transaction ID. Allow enough time for the complete operation before issuing another request.
 
 Destroy the Bridge on an application task before either interface. If the Bridge is destroyed with a request pending, or the TCP server receives a request without a responder, that request can remain unanswered. Further requests on the same connection receive `SLAVE_DEVICE_BUSY` until the transaction expires (five seconds by default).
