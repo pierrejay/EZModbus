@@ -1749,9 +1749,10 @@ void test_uart_begin_returns_event_queue() {
     const auto preParity = spare.setParity(UART_PARITY_EVEN);
     esp_err_t err = spare.begin(&queue);
     QueueHandle_t registered = spare.getRegisteredEventQueue();
-    spare.end();
+    const auto endErr = spare.end();
 
     TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(ESP_OK, endErr);
     TEST_ASSERT_EQUAL(ESP_OK, err);
     TEST_ASSERT_EQUAL(ESP_OK, preBaud);
     TEST_ASSERT_EQUAL(ESP_OK, preParity);
@@ -1775,9 +1776,10 @@ void test_uart_rejected_setting_keeps_previous() {
     uint32_t baudAfter = spare.getBaudrate();
     esp_err_t configErr = spare.setConfig(0x00FF00FF); // Invalid data bits
     uint32_t configAfter = spare.getConfig();
-    spare.end();
+    const auto endErr = spare.end();
 
     TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(ESP_OK, endErr);
     TEST_ASSERT_EQUAL(ESP_OK, beginErr);
     TEST_ASSERT_NOT_EQUAL_MESSAGE(ESP_OK, baudErr, "1 baud accepted by the driver");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(baudBefore, baudAfter, "rejected baud rate kept");
@@ -1801,9 +1803,10 @@ void test_uart_symbol_timeout_tracks_format() {
     const auto gap8E2 = spare.getRxFrameGapTimeoutUs();
     const auto reset = spare.setConfig(Uart::CONFIG_8N1);
     const auto restored = spare.getRxFrameGapTimeoutUs();
-    spare.end();
+    const auto endErr = spare.end();
 
     TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(ESP_OK, endErr);
     TEST_ASSERT_EQUAL(ESP_OK, started);
     TEST_ASSERT_EQUAL(ESP_OK, threshold);
     constexpr unsigned overhead = SOC_UART_FIFO_LEN + Uart::RX_FRAME_GAP_MARGIN_SYMBOLS;

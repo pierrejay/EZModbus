@@ -51,6 +51,7 @@ A TCP server interface accepts one responder, either a Server or a Bridge.
 
 ## UART and TCP startup
 
+- Check the result of `UART::end()`. Destroy the attached RTU interface first or the call returns `ESP_ERR_INVALID_STATE` and the driver stays active.
 - With `HardwareSerial`, use Arduino formats such as `SERIAL_8N1`. Unsupported formats now make `begin()` return `ESP_ERR_INVALID_ARG`. Keep `ModbusHAL::UART::CONFIG_8N1` for the port-number constructor and `setConfig()`.
 - TCP client startup now rejects hostnames, `0.0.0.0`, port zero and ambiguous IPv4 strings. Use four decimal octets without leading zeros, such as `192.168.1.10`.
 

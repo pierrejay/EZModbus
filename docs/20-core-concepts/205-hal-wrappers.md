@@ -37,7 +37,7 @@ This separation ensures you maintain control over hardware while benefiting from
 * Compatible with both Arduino `HardwareSerial` objects and native ESP-IDF
 * Automatic 3.5T silence detection and DE/RE timing with built-in ESP UART API
 
-Use one UART HAL per physical port and one RTU interface per HAL. Share that interface between Clients. A second owner fails before changing the port or flushing the queue. Destroy the interface before calling `end()`, which leaves an attached port running.
+Use one UART HAL per physical port and one RTU interface per HAL. Share that interface between Clients. A second owner fails before changing the port or flushing the queue. Destroy the RTU interface before calling `end()`. While it is attached, `end()` returns `ESP_ERR_INVALID_STATE` and leaves the driver running. An already stopped port returns `ESP_OK`.
 
 ### UART configuration
 

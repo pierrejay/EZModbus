@@ -158,7 +158,7 @@ namespace ModbusHAL {
 
         // Lifecycle
         [[nodiscard]] esp_err_t begin(QueueHandle_t* outEventQueue = nullptr, int intrAllocFlags = 0); // Optionally returns the driver's event queue
-        void end();
+        [[nodiscard]] esp_err_t end(); // ESP_ERR_INVALID_STATE while an RTU interface is attached
 
         // Direct I/O when using the UART independently
         [[nodiscard]] int read(uint8_t* dst, size_t len, TickType_t wait = pdMS_TO_TICKS(READ_TIMEOUT_MS));

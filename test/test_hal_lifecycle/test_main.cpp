@@ -20,11 +20,11 @@ void test_duplicate_port_preserves_line() {
     TEST_ASSERT_EQUAL(ESP_OK, uart_get_baudrate(UART_NUM_0, &after));
     uart_parity_t parity{};
     TEST_ASSERT_EQUAL(ESP_OK, uart_get_parity(UART_NUM_0, &parity));
-    port.end();
+    TEST_ASSERT_EQUAL(ESP_OK, port.end());
     TEST_ASSERT_EQUAL_UINT32(before, after);
     TEST_ASSERT_EQUAL(UART_PARITY_DISABLE, parity);
     TEST_ASSERT_EQUAL(ESP_OK, duplicate.begin());
-    duplicate.end();
+    TEST_ASSERT_EQUAL(ESP_OK, duplicate.end());
 }
 
 void test_corrected_format_does_not_override_invalid_port() {
@@ -32,17 +32,29 @@ void test_corrected_format_does_not_override_invalid_port() {
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, corrected.begin());
     TEST_ASSERT_EQUAL(ESP_OK, corrected.setConfig(Uart::CONFIG_8N1));
     TEST_ASSERT_EQUAL(ESP_OK, corrected.begin());
-    corrected.end();
+    TEST_ASSERT_EQUAL(ESP_OK, corrected.end());
     Uart invalid(UART_NUM_MAX, 115200);
     TEST_ASSERT_EQUAL(ESP_OK, invalid.setConfig(Uart::CONFIG_8N1));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, invalid.begin());
 }
 
-void test_one_consumer_per_uart() {
+void test_end_requires_detached_rtu() {
     first.emplace(port);
     TEST_ASSERT_EQUAL(Rtu::ERR_INIT_FAILED, first->begin());
     TEST_ASSERT_EQUAL(ESP_OK, port.begin());
     TEST_ASSERT_EQUAL(Rtu::SUCCESS, first->begin());
+    TEST_ASSERT_EQUAL(Rtu::SUCCESS, first->begin());
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, port.end());
+    TEST_ASSERT_TRUE(uart_is_driver_installed(UART_NUM_0));
+    first.reset();
+    TEST_ASSERT_EQUAL(ESP_OK, port.end());
+    TEST_ASSERT_FALSE(uart_is_driver_installed(UART_NUM_0));
+    TEST_ASSERT_EQUAL(ESP_OK, port.end());
+}
+
+void test_one_consumer_per_uart() {
+    TEST_ASSERT_EQUAL(ESP_OK, port.begin());
+    first.emplace(port);
     TEST_ASSERT_EQUAL(Rtu::SUCCESS, first->begin());
     TEST_ASSERT_EQUAL(Rtu::ERR_INIT_FAILED, second.begin());
     TEST_ASSERT_NULL(second.getRxTxTaskHandle());
@@ -61,7 +73,7 @@ void test_external_task_storage_fails_cleanly() {
     auto* rtu = new (memory) Rtu(port);
     const auto serial = rtu->begin();
     rtu->~Rtu();
-    port.end();
+    TEST_ASSERT_EQUAL(ESP_OK, port.end());
 
     esp_netif_init();
     auto* hal = new (memory) Hal();
@@ -91,6 +103,7 @@ void setup() {
 #if CONFIG_SPIRAM
     RUN_TEST(test_external_task_storage_fails_cleanly);
 #endif
+    RUN_TEST(test_end_requires_detached_rtu);
     RUN_TEST(test_one_consumer_per_uart);
     UNITY_END();
 }

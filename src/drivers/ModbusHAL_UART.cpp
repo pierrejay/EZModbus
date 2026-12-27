@@ -105,7 +105,7 @@ UART::UART(const ArduinoConfig& cfg)
 #endif // ARDUINO_ARCH_ESP32
 
 UART::~UART() {
-    end();
+    (void)end();
 }
 
 /* @brief Initialize the UART driver
@@ -223,23 +223,24 @@ void UART::detachRTU() {
 
 /* @brief Deinitialize the UART driver
  */
-void UART::end() {
+esp_err_t UART::end() {
     Lock guard(_driver_mutex);
-    // Nothing to tear down if the driver was never installed (e.g. invalid config / never begun).
-    // This also avoids passing the UART_NUM_MAX sentinel to the IDF on destruction.
-    if (!_is_driver_installed || _rtuAttached) return;
+    if (_rtuAttached) return ESP_ERR_INVALID_STATE;
+    if (!_is_driver_installed) return ESP_OK;
 
     esp_err_t err = uart_driver_delete(_uart_num);
     if (err != ESP_OK) {
 #ifdef EZMODBUS_DEBUG
         Modbus::Debug::LOG_MSGF("Error: uart_driver_delete failed for port %d: %s", _uart_num, esp_err_to_name(err));
 #endif
+        return err;
     }
     _is_driver_installed = false;
     _soft_de = false;
     _rx_timeout_threshold = -1;
     _internal_event_queue_handle = nullptr;
     Modbus::Debug::LOG_MSGF("Port %d de-initialized.", _uart_num);
+    return ESP_OK;
 }
 
 /* @brief Read data from the UART driver

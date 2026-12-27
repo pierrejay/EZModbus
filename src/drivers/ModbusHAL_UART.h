@@ -166,7 +166,7 @@ public:
 // ===================================================================================
 
     [[nodiscard]] esp_err_t begin(QueueHandle_t* out_event_queue = nullptr, int intr_alloc_flags = 0);
-    void end();
+    [[nodiscard]] esp_err_t end();
 
     // Read/write methods
     [[nodiscard]] int read(uint8_t* buf_ptr, size_t max_len_to_read, TickType_t ticks_to_wait = pdMS_TO_TICKS(READ_TIMEOUT_MS));
