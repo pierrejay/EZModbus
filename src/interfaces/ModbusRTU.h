@@ -17,7 +17,7 @@
     #ifdef EZMODBUS_DEBUG
         #define EZMODBUS_RTU_TASK_STACK_SIZE 6144
     #else
-        #define EZMODBUS_RTU_TASK_STACK_SIZE 4224
+        #define EZMODBUS_RTU_TASK_STACK_SIZE 4096
     #endif
 #endif
 
