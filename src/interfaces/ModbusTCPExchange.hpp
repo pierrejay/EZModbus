@@ -44,7 +44,7 @@ inline TickType_t TCP::pollExchange(TickType_t maxSleep) {
     return 0; // Service one pending event, then recompute the deadline or send again.
 }
 
-Modbus::RequestToken TCP::watchExchange(uint32_t id) {
+inline Modbus::RequestToken TCP::watchExchange(uint32_t id) {
     static Modbus::RequestStatus expired;
     const Modbus::RequestToken closed{&expired, 0};
     if (_role != Modbus::SERVER || xTaskGetCurrentTaskHandle() != _rxTxTaskHandle) return closed;

@@ -423,10 +423,7 @@ TCP::Result TCP::fetchSocketData(int socketNum, ByteBuffer& rcvBuf, uint16_t& rc
     }
 }
 
-/* @brief Handle a TX request signalled via _txRequestQueue
- * Sends the oldest frame queued (TX slots) through the HAL, then frees its slot.
- * Returns the Result that will be notified to the waiting task (SUCCESS, ERR_SEND_FAILED, ...)
- */
+/* @brief Send the oldest queued server reply and free its slot even on failure. */
 TCP::Result TCP::handleTxRequest() {
     TxCtx ctx;
     const uint8_t* payload;
@@ -575,7 +572,7 @@ void TCP::rxTxTask(void* tcp) {
                             Lock guard(self->_txMutex);
                             if (self->_txCount == 0) break;
                         }
-                        self->handleTxRequest(); // Result is internally traced and task notified
+                        self->handleTxRequest();
                     }
                 }
             } else if (member == self->_rxEventQueue) {
