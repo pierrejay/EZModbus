@@ -143,7 +143,7 @@ void resetModbusTestServerRegisters() {
 // ModbusTestServer task
 void ModbusTestServerTask(void* pvParameters) {
     // Start HAL server (listening) if not already started
-    halForServer.begin();
+    if (!halForServer.begin()) { Modbus::Logger::logln("TCP server HAL init failed"); vTaskDelete(nullptr); }
     // Initialize Modbus TCP test server interface and Modbus::Server application
     auto ifcInitRes = mbt.begin();
     if (ifcInitRes != ModbusInterface::IInterface::SUCCESS) {
@@ -1371,9 +1371,11 @@ ModbusInterface::TCP rawServerClientIfc(rawServerClientHal, Modbus::CLIENT, RAW_
 Modbus::Client rawServerClient(rawServerClientIfc, RAW_SERVER_CLIENT_TIMEOUT_MS);
 
 static void beginRawServerClient() {
-    rawServerClientHal.begin(); // No-op (returns false) once running
-    rawServerClientIfc.begin();
-    rawServerClient.begin();
+    static bool started = false;
+    if (started) return;
+    TEST_ASSERT_TRUE(rawServerClientHal.begin());
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, rawServerClient.begin());
+    started = true;
 }
 
 // Close the raw server side & wait for the client HAL to notice it (disconnected)
@@ -1421,10 +1423,6 @@ static void runLateResponseScenario(bool coalesced) {
     waitAnswer(answerA, RAW_SERVER_CLIENT_TIMEOUT_MS + 200);
     TEST_ASSERT_START();
     TEST_ASSERT_EQUAL_MESSAGE(Modbus::Client::ERR_TIMEOUT, answerA, "request A should time out");
-
-    // Let the interface process the abort signal before sending B
-    uint32_t t0 = Modbus::TIME_MS();
-    while (!ifc.isReady() && Modbus::TIME_MS() - t0 < 200) vTaskDelay(pdMS_TO_TICKS(1));
 
     // 2) Request B on the same connection
     req.regAddress = 1;
@@ -1553,7 +1551,6 @@ struct InjectingSlave : public ModbusInterface::IInterface {
         answers = answers + 1;
         return SUCCESS;
     }
-    bool isReady() override { return true; }
     void inject(const Modbus::Frame& frame, uint32_t exchangeId) { notifyCallbacks(frame, exchangeId); }
     Modbus::Frame last;
     uint32_t lastId = 0;
@@ -2029,6 +2026,8 @@ struct MalformedCase {
 };
 
 static const MalformedCase MALFORMED_CASES[] = {
+    { "zero function",             TEST_SLAVE_ID, {0x00, 0x00}, 2, 0, 0 },
+    { "zero exception function",   TEST_SLAVE_ID, {0x80, 0x01}, 2, 0, 0 },
     { "unsupported FC 0x2B",        TEST_SLAVE_ID, {0x2B, 0x0E, 0x01, 0x00}, 4,                          0xAB, 0x01 },
     { "request FC with bit 7 set",  TEST_SLAVE_ID, {0x83, 0x00, 0x00, 0x00, 0x01}, 5,                    0x83, 0x01 },
     { "request FC 0x83, 2-byte PDU", TEST_SLAVE_ID, {0x83, 0x00}, 2,                                   0x83, 0x01 },
@@ -2099,20 +2098,18 @@ static void beginIsolatedServer(void (*app)(const Modbus::Frame& request, uint32
     static bool initialized = false;
     if (initialized) return;
     TEST_ASSERT_TRUE(isolatedServerHal.begin());
-    isolatedServerIf.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void*) {
+    const auto registered = isolatedServerIf.setRcvCallback([](const Modbus::Frame& request, uint32_t exchangeId, void*) {
         if (isolatedServerApp) isolatedServerApp(request, exchangeId);
     }, nullptr);
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, registered);
     TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, isolatedServerIf.begin());
     initialized = true;
 }
 
-// Regression: when the application's response couldn't be encoded, nothing was sent and
-// the TCP transaction stayed open: the client got no answer and every other request got
-// SLAVE_DEVICE_BUSY until the 5 s safety timeout. The server must answer SLAVE_DEVICE_FAILURE.
-// The application answers with an unencodable response (register count 0).
-void test_server_unencodable_response_exception() {
+// Reject a bad reply without blocking the next transaction on the same connection.
+void test_server_unencodable_response_is_silent() {
     Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_EXCEPTION");
+    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_IS_SILENT");
 
     using Interface = ModbusInterface::IInterface;
     static std::atomic<Interface::Result> queued;
@@ -2124,7 +2121,8 @@ void test_server_unencodable_response_exception() {
         response.fc = request.fc;
         response.slaveId = request.slaveId;
         response.regAddress = request.regAddress;
-        response.regCount = 0; // Invalid: can't be encoded
+        response.regCount = request.regAddress == 0 ? 0 : 1;
+        response.data[0] = 0xA55A;
         queued = isolatedServerIf.sendFrame(response, exchangeId);
         duplicate = isolatedServerIf.sendFrame(response, exchangeId);
     });
@@ -2135,74 +2133,62 @@ void test_server_unencodable_response_exception() {
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
     TEST_ASSERT_TRUE_MESSAGE(sock >= 0, "raw connect to server failed");
 
-    // Two requests in a row: the second one must not get SLAVE_DEVICE_BUSY
-    for (uint16_t tid = 0x0E11; tid <= 0x0E12; tid++) {
-        queued = duplicate = Interface::NODATA;
-        uint8_t req[RAW_READ_HR_REQ_SIZE];
-        rawBuildReadHrRequest(req, tid, 0);
-        TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
-        uint8_t resp[9];
-        size_t got = rawRecvExact(sock, resp, sizeof(resp));
+    queued = duplicate = Interface::NODATA;
+    uint8_t req[RAW_READ_HR_REQ_SIZE], resp[RAW_READ_HR_RESP_SIZE];
+    rawBuildReadHrRequest(req, 0x0E11, 0);
+    TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
+    vTaskDelay(pdMS_TO_TICKS(200));
+    TEST_ASSERT_START();
+    TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
+    TEST_ASSERT_EQUAL(Interface::ERR_SEND_FAILED, duplicate.load());
+    TEST_ASSERT_TRUE(::recv(sock, resp, sizeof(resp), MSG_DONTWAIT) < 0);
 
-        TEST_ASSERT_START();
-        TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "no exception for an unencodable response");
-        TEST_ASSERT_EQUAL(Interface::ERR_INVALID_FRAME, queued.load());
-        TEST_ASSERT_EQUAL(Interface::ERR_SEND_FAILED, duplicate.load());
-        TEST_ASSERT_EQUAL_HEX16(tid, rawTid(resp));
-        TEST_ASSERT_EQUAL_HEX8(TEST_SLAVE_ID, resp[6]);
-        TEST_ASSERT_EQUAL_HEX8(0x83, resp[7]);
-        TEST_ASSERT_EQUAL_HEX8_MESSAGE(Modbus::SLAVE_DEVICE_FAILURE, resp[8], "unexpected exception code");
-    }
+    rawBuildReadHrRequest(req, 0x0E12, 1);
+    TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
+    TEST_ASSERT_EQUAL(sizeof(resp), rawRecvExact(sock, resp, sizeof(resp)));
+    TEST_ASSERT_EQUAL(Interface::SUCCESS, queued.load());
+    TEST_ASSERT_EQUAL_HEX16(0x0E12, rawTid(resp));
+    TEST_ASSERT_EQUAL_HEX8(0xA5, resp[9]);
+    TEST_ASSERT_EQUAL_HEX8(0x5A, resp[10]);
     ::close(sock);
 
-    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_EXCEPTION - OK");
+    Modbus::Logger::logln("TEST_SERVER_UNENCODABLE_RESPONSE_IS_SILENT - OK");
     Modbus::Logger::logln();
 }
 
-// An application that leaves a Unit ID 0 request unanswered (e.g. a gateway forwarding it as
-// a broadcast) ends its transaction: the next request must not get SLAVE_DEVICE_BUSY.
-void test_server_unanswered_unit_id_0_ends_transaction() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_SERVER_UNANSWERED_UNIT_ID_0_ENDS_TRANSACTION");
-
-    beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
-        if (request.slaveId == 0) return; // Silent
-        Modbus::Frame response;
-        response.clear();
-        response.type = Modbus::RESPONSE;
-        response.fc = request.fc;
-        response.slaveId = request.slaveId;
-        response.regAddress = request.regAddress;
-        response.regCount = 1;
-        response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId);
-    });
-
+// A TCP application may reply later, including to a request with Unit ID zero.
+void test_server_unit_zero_deferred_reply() {
+    static std::atomic<uint32_t> pending;
+    pending = 0;
+    beginIsolatedServer([](const Modbus::Frame&, uint32_t id) { pending = id; });
     int sock = rawConnect(ISOLATED_SERVER_TEST_PORT);
-    TEST_ASSERT_TRUE_MESSAGE(sock >= 0, "raw connect to server failed");
-
+    TEST_ASSERT_TRUE(sock >= 0);
     uint8_t req[RAW_READ_HR_REQ_SIZE];
-    rawBuildReadHrRequest(req, 0x0E21, 0, 0x00);
+    rawBuildReadHrRequest(req, 0x0E21, 0, 0);
     TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
     vTaskDelay(pdMS_TO_TICKS(200));
-    uint8_t leftover[RAW_READ_HR_RESP_SIZE];
-    bool unexpected = ::recv(sock, leftover, sizeof(leftover), MSG_DONTWAIT) > 0;
+    TEST_ASSERT_NOT_EQUAL(0, pending.load());
 
-    rawBuildReadHrRequest(req, 0x0E22, 0);
+    // A second transaction on the same connection gets a busy exception.
+    rawBuildReadHrRequest(req, 0x0E22, 0, 0);
     TEST_ASSERT_TRUE(rawSendAll(sock, req, sizeof(req)));
-    uint8_t resp[RAW_READ_HR_RESP_SIZE];
-    size_t got = rawRecvExact(sock, resp, sizeof(resp));
+    uint8_t busy[9], resp[RAW_READ_HR_RESP_SIZE];
+    TEST_ASSERT_EQUAL(sizeof(busy), rawRecvExact(sock, busy, sizeof(busy)));
+    TEST_ASSERT_EQUAL_HEX16(0x0E22, rawTid(busy));
+    TEST_ASSERT_EQUAL(Modbus::SLAVE_DEVICE_BUSY, busy[8]);
+
+    Modbus::Frame reply{};
+    reply.type = Modbus::RESPONSE;
+    reply.fc = Modbus::READ_HOLDING_REGISTERS;
+    reply.slaveId = 0;
+    reply.regCount = 1;
+    reply.data[0] = 0xBBBB;
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, isolatedServerIf.sendFrame(reply, pending.load()));
+    TEST_ASSERT_EQUAL(sizeof(resp), rawRecvExact(sock, resp, sizeof(resp)));
     ::close(sock);
-
-    TEST_ASSERT_START();
-    TEST_ASSERT_FALSE_MESSAGE(unexpected, "unanswered request got a response");
-    TEST_ASSERT_EQUAL_MESSAGE(sizeof(resp), got, "next request not answered");
-    TEST_ASSERT_EQUAL_HEX16(0x0E22, rawTid(resp));
-    TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x03, resp[7], "next request got an exception");
+    TEST_ASSERT_EQUAL_HEX16(0x0E21, rawTid(resp));
+    TEST_ASSERT_EQUAL(0, resp[6]);
     TEST_ASSERT_EQUAL_HEX16(0xBBBB, rawReadHrRespValue(resp));
-
-    Modbus::Logger::logln("TEST_SERVER_UNANSWERED_UNIT_ID_0_ENDS_TRANSACTION - OK");
-    Modbus::Logger::logln();
 }
 
 // Regression: a transaction only remembered the socket number. When client A disconnected
@@ -2224,7 +2210,8 @@ void test_server_response_not_sent_to_reused_socket() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xAAAA;
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     // Client A: request, then disconnect while the application is processing it
@@ -2277,7 +2264,8 @@ void test_server_safety_timeout_spares_queued_response() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = slow ? 0xAAAA : 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     int sockA = rawConnect(ISOLATED_SERVER_TEST_PORT);
@@ -2441,7 +2429,8 @@ void test_server_closed_connection_purged() {
             purgeAdmitted.fetch_add(1);
             return;
         }
-        isolatedServerIf.sendFrame(deferredResponse(9), exchangeId);
+        if (isolatedServerIf.sendFrame(deferredResponse(9), exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     constexpr size_t N = ModbusInterface::TCP::TX_SLOTS;
@@ -2527,7 +2516,8 @@ void test_hal_server_full_evicts_idle_connection() {
     if (N < 4) TEST_IGNORE_MESSAGE("needs 4 sockets at least");
 
     beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
-        isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId);
+        if (isolatedServerIf.sendFrame(deferredResponse(request.regAddress), exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
     const bool emptyAtStart = waitSocketCount(isolatedServerHal, 0, 2000); // Previous tests' sockets closed
 
@@ -2626,7 +2616,8 @@ void test_server_one_response_per_transaction() {
         response.data[0] = 0xAAAA;
         const auto token = isolatedServerIf.watchExchange(exchangeId);
         const bool open = token.valid();
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
         watchRevoked = open && !token.valid() && !isolatedServerIf.watchExchange(exchangeId).valid();
         response.data[0] = 0xBBBB;
         secondResponseResult = isolatedServerIf.sendFrame(response, exchangeId);
@@ -2675,7 +2666,8 @@ void test_server_rx_reused_socket_mid_frame() {
         response.regAddress = request.regAddress;
         response.regCount = 1;
         response.data[0] = 0xBBBB;
-        isolatedServerIf.sendFrame(response, exchangeId);
+        if (isolatedServerIf.sendFrame(response, exchangeId) != ModbusInterface::IInterface::SUCCESS)
+            Modbus::Logger::logln("Isolated server reply rejected");
     });
 
     // Client A: start of a header, the interface waits for the rest
@@ -2922,7 +2914,22 @@ void test_hal_direct_begin_stores_config() {
     spareClientHal.~TCP();
     new (&spareClientHal) ModbusHAL::TCP();
 
-    // Server: an interface begins on it
+    // Reject ambiguous destinations before starting a task or storing a target.
+    TEST_ASSERT_FALSE(spareClientHal.beginClient(nullptr, 502));
+    TEST_ASSERT_FALSE(spareClientHal.beginClient("plc.local", 502));
+    TEST_ASSERT_FALSE(spareClientHal.beginClient("0.0.0.0", 502));
+    TEST_ASSERT_FALSE(spareClientHal.beginClient("127.0.0.1", 0));
+    for (const char* ip : {"192.168.001.010", "192.168.1", "502", "0x7f.0.0.1", "127.0.0.1 "}) {
+        TEST_ASSERT_FALSE_MESSAGE(spareClientHal.beginClient(ip, 502), ip);
+        TEST_ASSERT_EQUAL(ModbusHAL::TCP::UNINIT, spareClientHal.getMode());
+    }
+    spareClientHal.~TCP();
+    new (&spareClientHal) ModbusHAL::TCP("127.0.0.010", 502);
+    TEST_ASSERT_FALSE(spareClientHal.begin());
+    spareClientHal.~TCP();
+    new (&spareClientHal) ModbusHAL::TCP("123.123.123.1234", 502);
+    TEST_ASSERT_FALSE(spareClientHal.begin());
+
     bool serverBegun = spareServerHal.beginServer(SPARE_HAL_TEST_PORT);
     auto* serverIfc = new (spareIfcStorage) ModbusInterface::TCP(spareServerHal, Modbus::SERVER);
     auto serverIfcRes = serverIfc->begin();
@@ -2940,7 +2947,7 @@ void test_hal_direct_begin_stores_config() {
     uint32_t t0 = Modbus::TIME_MS();
     while (spareClientHal.isClientConnected() && Modbus::TIME_MS() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
     const uint8_t byte = 0x00;
-    spareClientHal.sendMsg(&byte, 1); // Reconnects
+    const bool sent = spareClientHal.sendMsg(&byte, 1); // Reconnects
     int peer2 = -1;
     if (listenSock >= 0) {
         fd_set fds;
@@ -2963,7 +2970,7 @@ void test_hal_direct_begin_stores_config() {
     TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::TCP::SUCCESS, serverIfcRes, "server interface didn't begin");
     TEST_ASSERT_TRUE_MESSAGE(listenSock >= 0 && clientBegun && peer >= 0, "beginClient() didn't connect");
     TEST_ASSERT_EQUAL_MESSAGE(ModbusInterface::TCP::SUCCESS, clientIfcRes, "client interface didn't begin");
-    TEST_ASSERT_TRUE_MESSAGE(peer2 >= 0, "client HAL didn't reconnect");
+    TEST_ASSERT_TRUE_MESSAGE(sent && peer2 >= 0, "client HAL didn't reconnect");
 
     Modbus::Logger::logln("TEST_HAL_DIRECT_BEGIN_STORES_CONFIG - OK");
     Modbus::Logger::logln();
@@ -3241,160 +3248,37 @@ void test_invalid_parameters() {
     TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
 }
 
-void test_broadcast_read_rejected() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_BROADCAST_READ_REJECTED - CASE 1: SYNC BROADCAST READ W/ HELPER (NOW sendRequest)");
-    
-    // Try to read in broadcast (not allowed by Modbus spec)
-    // int32_t value; // Not filled
-    Modbus::Frame broadcastReadRequest = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::READ_HOLDING_REGISTERS,
-        .slaveId = BROADCAST_SLAVE_ID,  // Broadcast address
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame broadcastReadResponse;
-    auto result = client.sendRequest(broadcastReadRequest, broadcastReadResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result); // Should be caught by client before sending
-    
-    Modbus::Logger::logln("TEST_BROADCAST_READ_REJECTED - CASE 2: SYNC BROADCAST READ W/O HELPER");
-    
-    // Also check with a raw request
-    Modbus::Frame request = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::READ_HOLDING_REGISTERS,
-        .slaveId = BROADCAST_SLAVE_ID,
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .data = {},
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame response;
-    result = client.sendRequest(request, response);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::ERR_INVALID_FRAME, result);
+void test_tcp_unit_zero_helpers() {
+    using Client = Modbus::Client;
+    uint16_t value = 42, actual = 0;
+    Modbus::ExceptionCode detail{};
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.write(0, Modbus::HOLDING_REGISTER, 100, 1, &value));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.read(0, Modbus::HOLDING_REGISTER, 100, 1, &actual));
+    TEST_ASSERT_EQUAL(value, actual);
+    TEST_ASSERT_EQUAL(Client::ERR_EXCEPTION,
+        client.write(0, Modbus::HOLDING_REGISTER, MBT_INIT_REG_COUNT, 1, &value, &detail));
+    TEST_ASSERT_EQUAL(Modbus::ILLEGAL_DATA_ADDRESS, detail);
 }
 
-void test_broadcast() {
-    Modbus::Logger::logln();
-    Modbus::Logger::logln("TEST_BROADCAST - CASE 1: SYNC BROADCAST WRITE W/ HELPER (NOW sendRequest)");
-    
-    // Test of broadcast write
-    // int32_t writeResult; // Old helper artifact
-    Modbus::Frame broadcastWriteRequest = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::WRITE_REGISTER, // Assuming single register write
-        .slaveId = BROADCAST_SLAVE_ID,  // Broadcast address
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .data = {42},
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame broadcastWriteResponse; // Will not be filled for broadcast
-    auto result = client.sendRequest(broadcastWriteRequest, broadcastWriteResponse);
-    // For broadcast, sendRequest should return SUCCESS if TX is OK. No response is waited for.
-    // The old helper set writeResult = 1 immediately.
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    // TEST_ASSERT_EQUAL(1, writeResult); // Implicitly tested by SUCCESS from sendRequest for broadcast
-
-    // Calls to Modbus::Client::poll() to release the UART bus after sending the request without response
-    // This is now handled internally by the client's poll task.
-    // We need to ensure the client becomes ready again.
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Add some time to let ModbusTestServer resynchronize
-    vTaskDelay(pdMS_TO_TICKS(500));
-    
-    // Check that the value has been written on the server
-    int32_t readValue;
-    Modbus::Frame readCheckRequest = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::READ_HOLDING_REGISTERS,
-        .slaveId = TEST_SLAVE_ID, // Normal read to check
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame readCheckResponse;
-    result = client.sendRequest(readCheckRequest, readCheckResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readCheckResponse.exceptionCode);
-    readValue = readCheckResponse.data[0];
-    TEST_ASSERT_EQUAL(42, readValue);
-    
-    Modbus::Logger::logln("TEST_BROADCAST - CASE 2: ASYNC BROADCAST WRITE W/ HELPER");
-    
-    // Broadcast completion follows TX.
+void test_tcp_unit_zero_async() {
+    using Client = Modbus::Client;
+    Modbus::Frame request{}, reply{};
+    request.type = Modbus::REQUEST;
+    request.fc = Modbus::WRITE_REGISTER;
+    request.slaveId = 0;
+    request.regAddress = 100;
+    request.regCount = 1;
+    request.data[0] = 43;
     AsyncAnswer answer;
-    // writeResult again is an old helper artifact for broadcast.
-    broadcastWriteRequest.data = {43}; // Update value to write
-    result = answer.start(client, broadcastWriteRequest, broadcastWriteResponse);
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());  // Must be DONE quickly
-
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Add some time to let ModbusTestServer resynchronize
-    vTaskDelay(pdMS_TO_TICKS(500));
-    
-    // Check that the value has been written
-    result = client.sendRequest(readCheckRequest, readCheckResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readCheckResponse.exceptionCode);
-    readValue = readCheckResponse.data[0];
-    TEST_ASSERT_EQUAL(43, readValue);
-    
-    Modbus::Logger::logln("TEST_BROADCAST - CASE 3: ASYNC BROADCAST WRITE W/O HELPER");
-    
-    // Test with a raw request
-    Modbus::Frame request = {
-        .type = Modbus::REQUEST,
-        .fc = Modbus::WRITE_REGISTER,
-        .slaveId = BROADCAST_SLAVE_ID,  // Broadcast address
-        .regAddress = BROADCAST_START_ADDR,
-        .regCount = 1,
-        .data = {44},
-        .exceptionCode = Modbus::NULL_EXCEPTION
-    };
-    Modbus::Frame response;
-    result = answer.start(client, request, response);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, answer.wait());  // Must be DONE immediately
-
-    while (!client.isReady()) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Add some time to let ModbusTestServer resynchronize
-    vTaskDelay(pdMS_TO_TICKS(500));
-    
-    // Check that the value has been written
-    result = client.sendRequest(readCheckRequest, readCheckResponse);
-    
-    TEST_ASSERT_START();
-    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, result);
-    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, readCheckResponse.exceptionCode);
-    readValue = readCheckResponse.data[0];
-    TEST_ASSERT_EQUAL(44, readValue);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, answer.start(client, request, reply));
+    TEST_ASSERT_EQUAL(Client::SUCCESS, answer.wait());
+    TEST_ASSERT_EQUAL(0, reply.slaveId);
+    TEST_ASSERT_EQUAL(Modbus::NULL_EXCEPTION, reply.exceptionCode);
+    TEST_ASSERT_EQUAL(43, reply.data[0]); // The actual FC06 echo, not a local TX acknowledgement.
+    request.fc = Modbus::READ_HOLDING_REGISTERS;
+    TEST_ASSERT_EQUAL(Client::SUCCESS, client.sendRequest(request, reply));
+    TEST_ASSERT_EQUAL(43, reply.data[0]);
 }
-
 
 // TEST_CONCURRENT_CALLS DATA STRUCTURES & TASKS
 // Two tasks (one per core when there are two) send a synchronous request at the same time: the
@@ -3602,11 +3486,11 @@ void test_server_second_connection_served() {
 
     // Second client, connected beforehand (served at once)
     static ModbusHAL::TCP tempHal(LOOPBACK_IP_STR, MODBUS_PORT);
-    tempHal.begin();
+    TEST_ASSERT_TRUE(tempHal.begin());
     static ModbusInterface::TCP tempIfc(tempHal, Modbus::CLIENT);
-    tempIfc.begin();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, tempIfc.begin());
     static Modbus::Client tempClient(tempIfc);
-    tempClient.begin();
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tempClient.begin());
     Modbus::Frame warmResp;
     const auto warmRes = tempClient.sendRequest(req, warmResp);
 
@@ -3637,11 +3521,6 @@ void test_client_reconnect_on_first_request() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_CLIENT_RECONNECT - Client starts before server is available");
     
-    while (!client.isReady()) {
-        Modbus::Logger::logln("Waiting for client to be ready from previous test...");
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    
     // Suspend the server task, then tear down the server side & the client side
     // (applications first, then interfaces, then HALs)
     vTaskSuspend(modbusTestServerTaskHandle);
@@ -3660,21 +3539,21 @@ void test_client_reconnect_on_first_request() {
     new (&client) Modbus::Client(ezm);
     
     // Restart the client HAL, client should appear disconnected
-    halForClient.begin();
+    TEST_ASSERT_TRUE(halForClient.begin());
     TEST_ASSERT_START();
     TEST_ASSERT_FALSE(halForClient.isClientConnected());
     
     // Restart the client & client interface
-    ezm.begin();
-    client.begin();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, ezm.begin());
+    TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, client.begin());
     
     // Resume the server task & restart the server HAL
     vTaskResume(modbusTestServerTaskHandle);
-    halForServer.begin();
+    TEST_ASSERT_TRUE(halForServer.begin());
     
     // Reconstruct server interface & restart it
     new (&mbt) ModbusInterface::TCP(halForServer, Modbus::SERVER);
-    mbt.begin();
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, mbt.begin());
     
     // Reconstruct Modbus server & restart it to register callbacks properly
     new (&server) Modbus::Server(mbt, dynamicStore);
@@ -3745,10 +3624,10 @@ void test_multi_interface_server_reqmutex_maxtimeout() {
         Modbus::Logger::logln("[MASTER] Initializing shared multi-interface components");
 
         // Initialize TEST1 HAL + Interface pairs (TCP + RTU)
-        test1ServerTcpHal.begin();
-        test1ClientTcpHal.begin();
-        multiInterfaceServerRtuHal.begin();
-        multiInterfaceClientRtuHal.begin();
+        TEST_ASSERT_TRUE(test1ServerTcpHal.begin());
+        TEST_ASSERT_TRUE(test1ClientTcpHal.begin());
+        TEST_ASSERT_EQUAL(ESP_OK, multiInterfaceServerRtuHal.begin());
+        TEST_ASSERT_EQUAL(ESP_OK, multiInterfaceClientRtuHal.begin());
 
         auto test1TcpServerRes = test1ServerTcp.begin();
         auto test1TcpClientRes = test1ClientTcp.begin();
@@ -3855,8 +3734,8 @@ void test_multi_interface_server_reqmutex_nolock() {
 
     // === SLAVE TEST: Initialize TEST2 specific components ===
     // Initialize TEST2 HAL + Interface pairs (separate TCP, shared RTU)
-    test2ServerTcpHal.begin();
-    test2ClientTcpHal.begin();
+    TEST_ASSERT_TRUE(test2ServerTcpHal.begin());
+    TEST_ASSERT_TRUE(test2ClientTcpHal.begin());
     // RTU already initialized by master test
 
     auto test2TcpServerRes = test2ServerTcp.begin();
@@ -4005,8 +3884,7 @@ void setup() {
     clientTargetIpStr = LOOPBACK_IP.toString(); // Initialize it here before ezm.begin() is called.
                                                 // This ensures it's valid when ezm.begin() -> _hal.beginClient() is called.
 
-    // Démarrage des HAL clients
-    halForClient.begin();
+    if (!halForClient.begin()) { Modbus::Logger::logln("TCP client HAL init failed"); return; }
 
     // EZModbus Client init
     auto ifcInitRes = ezm.begin();
@@ -4028,10 +3906,10 @@ void setup() {
 
     // Isolated SERVER on port 510 for the safety-timeout idle-tick regression
     // test (no Modbus::Server on top — the callback never responds).
-    halForSafetyServer.begin();
-    safetyServerIf.setRcvCallback(
+    if (!halForSafetyServer.begin()) return;
+    if (safetyServerIf.setRcvCallback(
         [](const Modbus::Frame& /*frame*/, uint32_t /*exchangeId*/, void* /*ctx*/) { safetyServerCbCount++; },
-        nullptr);
+        nullptr) != ModbusInterface::IInterface::SUCCESS) return;
     auto safetyIfRes = safetyServerIf.begin();
     if (safetyIfRes != ModbusInterface::IInterface::SUCCESS) {
         Modbus::Logger::logln("[setup] Safety-timeout isolated SERVER interface init failed");
@@ -4082,8 +3960,8 @@ void setup() {
     RUN_TEST(test_server_unit_id_255);
     RUN_TEST(test_server_unit_id_0);
     RUN_TEST(test_server_malformed_requests_exceptions);
-    RUN_TEST(test_server_unencodable_response_exception);
-    RUN_TEST(test_server_unanswered_unit_id_0_ends_transaction);
+    RUN_TEST(test_server_unencodable_response_is_silent);
+    RUN_TEST(test_server_unit_zero_deferred_reply);
     RUN_TEST(test_server_response_not_sent_to_reused_socket);
     RUN_TEST(test_server_safety_timeout_spares_queued_response);
     RUN_TEST(test_server_one_response_per_transaction);
@@ -4100,8 +3978,8 @@ void setup() {
     RUN_TEST(test_interface_recreate_under_rx_traffic);
     RUN_TEST(test_modbus_exceptions);
     RUN_TEST(test_invalid_parameters);
-    RUN_TEST(test_broadcast_read_rejected);
-    RUN_TEST(test_broadcast);
+    RUN_TEST(test_tcp_unit_zero_helpers);
+    RUN_TEST(test_tcp_unit_zero_async);
     RUN_TEST(test_concurrent_calls);
     RUN_TEST(test_back_to_back_high_priority);
     RUN_TEST(test_response_not_taken_by_request_started_during_delivery);

@@ -20,7 +20,7 @@ TCP::TCP(ModbusHAL::TCP& hal, Modbus::Role role, uint32_t responseMs)
       _rxTxTaskHandle(nullptr)
 {
     _role = role;
-    _extendedSlaveIds = true; // TCP Unit IDs: 1-255
+    _extendedSlaveIds = true; // TCP Unit IDs: 0-255
 
     if (role == Modbus::CLIENT) {
         Modbus::Debug::LOG_MSG("ModbusInterface::TCP (Client) created – connect HAL before calling begin()");
@@ -156,13 +156,10 @@ TCP::Result TCP::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) {
     if (_txCount >= TX_SLOTS) return Error(ERR_BUSY, "TX already in progress");
 
     auto& slot = _txSlots[(_txHead + _txCount) % TX_SLOTS];
-    const bool fallback = ModbusCodec::TCP::encode(frame, slot.bytes, txn->tid) != ModbusCodec::SUCCESS;
-    if (fallback) {
+    if (ModbusCodec::TCP::encode(frame, slot.bytes, txn->tid) != ModbusCodec::SUCCESS) {
         slot.bytes.clear();
-        if (!ModbusCodec::TCP::buildException(txn->tid, frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, slot.bytes)) {
-            slot.bytes.clear();
-            return Error(ERR_INVALID_FRAME, "encoding failed");
-        }
+        txn->clear(); // Release this connection immediately, even when no reply is queued.
+        return Error(ERR_INVALID_FRAME, "encoding failed");
     }
 
     slot.ctx = {txn->socketNum, exchangeId, txn->connId};
@@ -170,17 +167,7 @@ TCP::Result TCP::sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) {
     txn->revoke();
     txn->responseQueued = true;
     wakeExchange();
-    return fallback ? Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE") : Success();
-}
-
-/* @brief Check if the interface is ready to accept a new outgoing frame.
- * @return True if the interface is ready, false otherwise.
- */
-bool TCP::isReady() {
-    if (!_isInitialized) return false;
-    if (_role == Modbus::CLIENT) return _exchanges.hasSpace();
-    Lock guard(_txMutex, 0);
-    return guard.isLocked() && _txCount < TX_SLOTS && _tcpHAL.isReady();
+    return Success();
 }
 
 /* @brief Server side: check that the request of an exchange can still be answered
@@ -322,11 +309,7 @@ TCP::Result TCP::handleDecodedFrame(Modbus::Frame& frame, int socketNum, uint32_
         if (!beginServerTransaction(socketNum, connId, transactionId, exchangeId)) {
             // This connection's previous request isn't answered yet, or all transactions are in
             // use: the server is busy for it.
-            // If the request is not a broadcast, we reply with a "Slave Device Busy" exception.
-
-            bool isBroadcast = Modbus::isBroadcastId(frame.slaveId);
-
-            if (frame.type == Modbus::REQUEST && !isBroadcast) {
+            if (frame.type == Modbus::REQUEST) {
                 // Ultra-lightweight (9 bytes) exception response using builders defined in the codec layer
                 std::array<uint8_t, ModbusCodec::TCP::EXCEPTION_FRAME_SIZE> respArr;
                 ByteBuffer respBuf(respArr.data(), respArr.size());
@@ -335,9 +318,10 @@ TCP::Result TCP::handleDecodedFrame(Modbus::Frame& frame, int socketNum, uint32_
                                                       frame.fc,
                                                       Modbus::SLAVE_DEVICE_BUSY,
                                                       respBuf)) {
-                    _tcpHAL.sendMsg(respBuf.data(), respBuf.size(), socketNum, nullptr, connId);
+                    if (!_tcpHAL.sendMsg(respBuf.data(), respBuf.size(), socketNum, nullptr, connId))
+                        return Error(ERR_SEND_FAILED, "failed to send busy exception");
+                    Modbus::Debug::LOG_MSG("Sent Slave Device Busy exception");
                 }
-                Modbus::Debug::LOG_MSG("Server busy – replied with Slave Device Busy exception");
             }
 
             // We only signal the busy state to the caller of this function
@@ -347,18 +331,6 @@ TCP::Result TCP::handleDecodedFrame(Modbus::Frame& frame, int socketNum, uint32_
         Modbus::Debug::LOG_MSGF("Server received request with MBAP_TID: %d from socket %d", transactionId, socketNum);
 
         notifyCallbacks(frame, exchangeId);
-
-        // Unit ID 0 left unanswered by the application (e.g. forwarded as a broadcast by a
-        // gateway): end its transaction. A response queued meanwhile ends it once sent.
-        // Applications answer Unit ID 0 from the receive callback (Server does).
-        if (Modbus::isBroadcastId(frame.slaveId) && frame.type == Modbus::REQUEST) {
-            Lock guard(_txMutex);
-            TransactionCtx* txn = findServerTransaction(exchangeId);
-            if (txn && !txn->responseQueued) {
-                Modbus::Debug::LOG_MSG("Unit ID 0 request left unanswered, ending transaction");
-                txn->clear();
-            }
-        }
 
         return Success();
     }

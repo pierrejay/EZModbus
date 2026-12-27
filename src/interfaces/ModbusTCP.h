@@ -51,7 +51,7 @@ public:
      * @note Written by the interface task under _txMutex: sendFrame() reads it under the same lock
      */
     struct TransactionCtx {
-        std::atomic<uint32_t> active{0}; // Also read by other tasks (isReady())
+        std::atomic<uint32_t> active{0};
         uint32_t startMs = 0;
         int socketNum = -1;
         uint32_t connId = 0; // HAL connection ID: the socket number alone may be reused by a new connection
@@ -95,9 +95,8 @@ public:
     explicit TCP(ModbusHAL::TCP& hal, Modbus::Role role, uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
     virtual ~TCP();
 
-    Result begin() override;
-    Result sendFrame(const Modbus::Frame &frame, uint32_t exchangeId) override;
-    bool isReady() override;
+    [[nodiscard]] Result begin() override;
+    [[nodiscard]] Result sendFrame(const Modbus::Frame &frame, uint32_t exchangeId) override;
     bool isExchangeOpen(uint32_t exchangeId) override;
     // From a server RX callback only. The HAL must outlive the returned token.
     Modbus::RequestToken watchExchange(uint32_t exchangeId) override;

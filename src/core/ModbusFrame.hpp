@@ -50,10 +50,10 @@ struct Frame {
     // Getter functions for frame data
     uint16_t getRegister(size_t index) const;
     std::vector<uint16_t> getRegisters() const;
-    size_t getRegisters(uint16_t* dst, size_t dstSize) const;
+    [[nodiscard]] size_t getRegisters(uint16_t* dst, size_t dstSize) const;
     bool getCoil(size_t index) const;
     std::vector<bool> getCoils() const;
-    size_t getCoils(bool* dst, size_t dstSize) const;
+    [[nodiscard]] size_t getCoils(bool* dst, size_t dstSize) const;
 
     // Setter functions for frame data
     [[nodiscard]] bool setRegisters(const std::vector<uint16_t>& src);
@@ -71,18 +71,18 @@ struct Frame {
     [[nodiscard]] bool setCoils(const bool* src, size_t len, size_t startCoilIndex);
     
     // Type conversion setters with endianness support
-    size_t setFloat(float value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
-    size_t setUint32(uint32_t value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
-    size_t setInt32(int32_t value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
-    size_t setUint16(uint16_t value, size_t regIndex, ByteOrder order = ByteOrder::AB);
-    size_t setInt16(int16_t value, size_t regIndex, ByteOrder order = ByteOrder::AB);
+    [[nodiscard]] size_t setFloat(float value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
+    [[nodiscard]] size_t setUint32(uint32_t value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
+    [[nodiscard]] size_t setInt32(int32_t value, size_t regIndex, ByteOrder order = ByteOrder::ABCD);
+    [[nodiscard]] size_t setUint16(uint16_t value, size_t regIndex, ByteOrder order = ByteOrder::AB);
+    [[nodiscard]] size_t setInt16(int16_t value, size_t regIndex, ByteOrder order = ByteOrder::AB);
     
     // Type conversion getters with endianness support
-    bool getFloat(float& target, size_t regIndex, ByteOrder order = ByteOrder::ABCD) const;
-    bool getUint32(uint32_t& target, size_t regIndex, ByteOrder order = ByteOrder::ABCD) const;
-    bool getInt32(int32_t& target, size_t regIndex, ByteOrder order = ByteOrder::ABCD) const;
-    bool getUint16(uint16_t& target, size_t regIndex, ByteOrder order = ByteOrder::AB) const;
-    bool getInt16(int16_t& target, size_t regIndex, ByteOrder order = ByteOrder::AB) const;
+    [[nodiscard]] bool getFloat(float& target, size_t regIndex, ByteOrder order = ByteOrder::ABCD) const;
+    [[nodiscard]] bool getUint32(uint32_t& target, size_t regIndex, ByteOrder order = ByteOrder::ABCD) const;
+    [[nodiscard]] bool getInt32(int32_t& target, size_t regIndex, ByteOrder order = ByteOrder::ABCD) const;
+    [[nodiscard]] bool getUint16(uint16_t& target, size_t regIndex, ByteOrder order = ByteOrder::AB) const;
+    [[nodiscard]] bool getInt16(int16_t& target, size_t regIndex, ByteOrder order = ByteOrder::AB) const;
 
 private:
     // Helper function to validate data bounds for getters/setters

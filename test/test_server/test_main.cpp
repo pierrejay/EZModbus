@@ -99,6 +99,26 @@ Frame request(FunctionCode fc, uint16_t start, uint16_t count) {
     return f;
 }
 
+void invalid_handler_results_become_device_failure() {
+    const Word word{HOLDING_REGISTER, 0, 1, [](const Word&, uint16_t* out, const RequestInfo& req) {
+        out[0] = 123;
+        return static_cast<ExceptionCode>(req.slaveId == 1 ? 9 : 256);
+    }};
+    Frame f = request(READ_HOLDING_REGISTERS, 0, 1), reply;
+    for (uint8_t id : {1, 2}) {
+        f.slaveId = id;
+        detail::dispatch({&word, 1}, f, reply);
+        TEST_ASSERT_EQUAL(SLAVE_DEVICE_FAILURE, reply.exceptionCode);
+        TEST_ASSERT_EQUAL(0, reply.data[0]);
+        TEST_ASSERT_EQUAL(ModbusCodec::SUCCESS, ModbusCodec::isValidFrame(reply));
+    }
+    reply.exceptionCode = static_cast<ExceptionCode>(257);
+    TEST_ASSERT_EQUAL(ModbusCodec::ERR_INVALID_EXCEPTION, ModbusCodec::isValidFrame(reply));
+    reply.exceptionCode = ILLEGAL_FUNCTION;
+    reply.fc = static_cast<FunctionCode>(259);
+    TEST_ASSERT_EQUAL(ModbusCodec::ERR_INVALID_FC, ModbusCodec::isValidFrame(reply));
+}
+
 struct Trace {
     RequestInfo first{}, last{};
     unsigned calls = 0;
@@ -326,7 +346,9 @@ struct FakeInterface : ModbusInterface::IInterface {
     explicit FakeInterface(bool tcp = false) {
         _role = SERVER;
         _catchAllSlaveIds = tcp;
+        _extendedSlaveIds = tcp;
     }
+    void setCatchAll(bool value) { _catchAllSlaveIds = value; }
     void asMaster() { _role = MASTER; }
     bool open = true;
     bool fail = false;
@@ -338,7 +360,6 @@ struct FakeInterface : ModbusInterface::IInterface {
         if (duringBegin) duringBegin();
         return fail ? ERR_INIT_FAILED : SUCCESS;
     }
-    bool isReady() override { return true; }
     bool isExchangeOpen(uint32_t) override { return open; }
     Result sendFrame(const Frame& frame, uint32_t id) override {
         reply = frame;
@@ -461,6 +482,34 @@ void rtu_broadcast_and_tcp_unit_zero_are_distinct() {
     TEST_ASSERT_EQUAL(2, t.calls);
 }
 
+void custom_transport_filter_does_not_change_broadcast_semantics() {
+    FakeInterface serial, extended(true);
+    serial.setCatchAll(true);
+    extended.setCatchAll(false);
+    Trace trace;
+    const Word map[] = {{HOLDING_REGISTER, 0, 1, readTrace, writeTrace, &trace}};
+    Server serialServer(serial, map, 8);
+    Server unitServer(extended, map, 0);
+    TEST_ASSERT_TRUE(serialServer.begin() == Server::SUCCESS);
+    TEST_ASSERT_TRUE(unitServer.begin() == Server::SUCCESS);
+    TEST_ASSERT_FALSE(serialServer.setSlaveId(248));
+
+    auto write = request(WRITE_REGISTER, 0, 1);
+    write.slaveId = 0;
+    serial.notifyCallbacks(write, 1);
+    TEST_ASSERT_EQUAL(1, trace.calls);
+    TEST_ASSERT_TRUE(trace.last.isBroadcast());
+    TEST_ASSERT_EQUAL(0, serial.transmissions);
+    extended.notifyCallbacks(write, 2);
+    TEST_ASSERT_EQUAL(2, trace.calls);
+    TEST_ASSERT_FALSE(trace.last.isBroadcast());
+    TEST_ASSERT_EQUAL(1, extended.transmissions);
+    TEST_ASSERT_TRUE(unitServer.setSlaveId(248));
+    extended.notifyCallbacks(write, 3);
+    TEST_ASSERT_EQUAL(2, trace.calls);
+    TEST_ASSERT_EQUAL(1, extended.transmissions);
+}
+
 void tcp_claim_rolls_back_and_rtu_servers_share_by_address() {
     FakeInterface tcp(true), rtu, master;
     master.asMaster();
@@ -508,12 +557,10 @@ void busy_server_filters_addresses_before_answering() {
         gate.entered = gate.release = false;
         FakeInterface tcp(true), rtu;
         Server server({&tcp, &rtu}, map, 7, true, timeout);
-        TEST_ASSERT_TRUE(server.isBusy());
         TEST_ASSERT_TRUE(server.begin() == Server::SUCCESS);
         auto f = request(READ_INPUT_REGISTERS, 0, 1);
         std::thread holder([&] { tcp.notifyCallbacks(f, 1); });
         while (!gate.entered) std::this_thread::yield();
-        const bool busy = server.isBusy();
         rtu.notifyCallbacks(f, 2);
         f.slaveId = 8;
         rtu.notifyCallbacks(f, 3);
@@ -522,8 +569,6 @@ void busy_server_filters_addresses_before_answering() {
         rtu.notifyCallbacks(f, 4);
         gate.release = true;
         holder.join();
-        TEST_ASSERT_TRUE(busy);
-        TEST_ASSERT_FALSE(server.isBusy());
         TEST_ASSERT_EQUAL(1, rtu.transmissions);
         TEST_ASSERT_EQUAL(2, rtu.lastId);
         TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, rtu.reply.exceptionCode);
@@ -566,6 +611,7 @@ void simultaneous_interfaces_serialize_their_handlers() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(validate_table_rules);
+    RUN_TEST(invalid_handler_results_become_device_failure);
     RUN_TEST(typed_cells_keep_registers_and_bits_separate);
     RUN_TEST(both_stores_freeze_the_same_table);
     RUN_TEST(overlaps_fail_at_freeze_in_both_stores);
@@ -578,6 +624,7 @@ int main() {
     RUN_TEST(early_requests_get_busy_without_executing_writes);
     RUN_TEST(reject_invalid_bindings_and_preserve_explicit_catch_all);
     RUN_TEST(rtu_broadcast_and_tcp_unit_zero_are_distinct);
+    RUN_TEST(custom_transport_filter_does_not_change_broadcast_semantics);
     RUN_TEST(tcp_claim_rolls_back_and_rtu_servers_share_by_address);
     RUN_TEST(busy_server_filters_addresses_before_answering);
     RUN_TEST(simultaneous_interfaces_serialize_their_handlers);

@@ -1264,15 +1264,15 @@ void test_conversion_regcount_auto_increment() {
     TEST_ASSERT_EQUAL_MESSAGE(0, frame.regCount, "Initial regCount should be 0");
     
     // Set float at index 2 - should update regCount to 4
-    frame.setFloat(123.45f, 2, ByteOrder::ABCD);
+    TEST_ASSERT_NOT_EQUAL(0, frame.setFloat(123.45f, 2, ByteOrder::ABCD));
     TEST_ASSERT_EQUAL_MESSAGE(4, frame.regCount, "regCount should be 4 after setFloat at index 2");
     
     // Set uint16 at index 5 - should update regCount to 6
-    frame.setUint16(0x1234, 5, ByteOrder::AB);
+    TEST_ASSERT_NOT_EQUAL(0, frame.setUint16(0x1234, 5, ByteOrder::AB));
     TEST_ASSERT_EQUAL_MESSAGE(6, frame.regCount, "regCount should be 6 after setUint16 at index 5");
     
     // Set uint32 at index 0 - should not change regCount (still 6)
-    frame.setUint32(0x12345678, 0, ByteOrder::ABCD);
+    TEST_ASSERT_NOT_EQUAL(0, frame.setUint32(0x12345678, 0, ByteOrder::ABCD));
     TEST_ASSERT_EQUAL_MESSAGE(6, frame.regCount, "regCount should remain 6 when setting at lower index");
 }
 
@@ -1295,7 +1295,7 @@ void test_conversion_boundary_conditions() {
     
     // Test reading beyond regCount
     frame.clearData();
-    frame.setUint32(0x12345678, 0);  // Sets regCount to 2
+    TEST_ASSERT_NOT_EQUAL(0, frame.setUint32(0x12345678, 0));  // Sets regCount to 2
     
     uint32_t result;
     // Should fail - trying to read beyond regCount

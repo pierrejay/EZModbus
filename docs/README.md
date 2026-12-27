@@ -16,8 +16,8 @@ Already using EZModbus? See the [upgrade guide](10-getting-started/103-migration
 - Support for Modbus RTU (UART/RS-485) & Modbus TCP (WiFi/Ethernet/netif)
 - Client, Server & Bridge components included, compatible with both protocols
 - Easy coupling of components to suit any Modbus application needs
-- Thread-safe & no-lock public API, easy to implement with "expert" use cases possible
-- 100% static allocation by default
+- Multiple Clients can share an interface. Server handlers run serially on the interface tasks.
+- Fixed-size request queues and frame buffers. See [memory requirements](40-additional-resources/402-memory-and-system-resources.md) for heap usage.
 - Server allows safe advertising of data encoded on several registers (e.g. IEEE 754 floats)
 - Comprehensive Unity test suite running on real hardware
 

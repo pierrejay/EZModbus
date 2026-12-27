@@ -37,42 +37,13 @@ This separation ensures you maintain control over hardware while benefiting from
 * Compatible with both Arduino `HardwareSerial` objects and native ESP-IDF
 * Automatic 3.5T silence detection and DE/RE timing with built-in ESP UART API
 
-### **Usage pattern**
+### UART configuration
 
-The UART driver allows initialization with a `Config` struct to keep your code tidy. There are two versions of this struct :
+`ModbusHAL::UART::Config` selects `ArduinoConfig` in Arduino builds and `IDFConfig` in ESP-IDF builds. You can also use `IDFConfig` explicitly with Arduino.
 
-* `IDFConfig`: always available, aliased to `Config` for ESP-IDF builds
-* `ArduinoConfig`: available only on Arduino, aliased to `Config` on Arduino builds
-
-Arduino builds can still use the IDF-style config struct, but they need to explicitly declare it as an `IDFConfig` .
-
-#### Legacy usage: UART/RS485 - Traditional approach (Arduino style)
-
-This example is here just to illustrate how Serial UART initialization is generally done in Arduino projects. The following sections show how it's done with EZModbus.
+#### Arduino
 
 ```cpp
-// Serial parameters
-uint32_t RS485_BAUD_RATE = 9600;
-uint32_t RS485_CONFIG = SERIAL_8N1;
-uint8_t RS485_RX_PIN = 16;
-uint8_t RS485_TX_PIN = 17;
-uint8_t RS485_DE_PIN = 2;
-
-// Serial configuration
-Serial2.begin(RS485_BAUD_RATE, RS485_CONFIG, RS485_RX_PIN, RS485_TX_PIN);
-
-// Additional RE/DE pin configuration
-pinMode(RS485_DE_PIN, OUTPUT);
-```
-
-#### UART/RS485 - EZModbus approach (Arduino API)
-
-```cpp
-// Raw constructor
-ModbusHAL::UART UART(HardwareSerial& serial, uint32_t baudRate, uint32_t config, 
-                     int rxPin, int txPin, int dePin);
-
-// Recommended: use UART configuration structure
 ModbusHAL::UART::Config uartConfig = {
     .serial = Serial1,        // SerialX instance
     .baud = 9600,             // Baud rate (bps)
@@ -83,17 +54,12 @@ ModbusHAL::UART::Config uartConfig = {
 };
 
 ModbusHAL::UART uart(uartConfig); // Create UART instance
-uart.begin(); // Handles all UART and RS-485 configuration (returns an esp_err_t)
+if (uart.begin() != ESP_OK) return;
 ```
 
-#### UART/RS485 - EZModbus approach (ESP-IDF API)
+#### ESP-IDF
 
 ```cpp
-// Raw constructor
-ModbusHAL::UART UART(uart_port_t uartNum, uint32_t baudRate, uint32_t config, 
-                     int rxPin, int txPin, int dePin);
-
-// Recommended: use UART configuration structure
 ModbusHAL::UART::Config uartConfig = {
     .uartNum = UART_NUM_2,                  // UART port num
     .baud = 9600,                           // Baud rate (bps)
@@ -104,7 +70,7 @@ ModbusHAL::UART::Config uartConfig = {
 };
 
 ModbusHAL::UART uart(uartConfig); // Create UART instance
-uart.begin(); // Handles all UART and RS-485 configuration (returns an esp_err_t)
+if (uart.begin() != ESP_OK) return;
 ```
 
 !!! warning "LP-UART limitations (ESP32-C6 / C5 / P4)"
@@ -138,22 +104,24 @@ ModbusInterface::RTU rtu(uart, Modbus::CLIENT);
     * The interface destructor waits for its task to finish, e.g. a frame being transmitted (up to ~300 ms at 9600 baud).
     * Never destroy the interface from a Modbus callback: the callback runs in the task it is waiting for.
 
+The Arduino constructor takes `SERIAL_*` constants. The ESP-IDF constructor and `setConfig()` on both frameworks take `ModbusHAL::UART::CONFIG_*` constants. An unknown format or a baud rate outside 300–5000000 makes `begin()` return `ESP_ERR_INVALID_ARG`. The hardware may impose tighter limits.
+
 #### Runtime reconfiguration
 
 Set the baud rate and line format before `begin()` or between transactions on a running link. You can change the entire format or individual fields.
 
 ```cpp
 // Change everything at once using a CONFIG_xxx constant
-uart.setConfig(ModbusHAL::UART::CONFIG_8E1);
+if (uart.setConfig(ModbusHAL::UART::CONFIG_8E1) != ESP_OK) return;
 
 // Or change individual parameters
-uart.setBaudrate(19200);
-uart.setParity(UART_PARITY_EVEN);
-uart.setStopBits(UART_STOP_BITS_2);
-uart.setDataBits(UART_DATA_7_BITS);
+if (uart.setBaudrate(19200) != ESP_OK) return;
+if (uart.setParity(UART_PARITY_EVEN) != ESP_OK) return;
+if (uart.setStopBits(UART_STOP_BITS_2) != ESP_OK) return;
+if (uart.setDataBits(UART_DATA_7_BITS) != ESP_OK) return;
 
 // Or build a custom config from individual values
-uart.setConfig(ModbusHAL::UART::makeConfig(UART_DATA_8_BITS, UART_PARITY_ODD, UART_STOP_BITS_1));
+if (uart.setConfig(ModbusHAL::UART::makeConfig(UART_DATA_8_BITS, UART_PARITY_ODD, UART_STOP_BITS_1)) != ESP_OK) return;
 ```
 
 Before `begin()`, setters update the startup configuration. On a running port they wait for TX to drain and apply individual UART settings. Check the returned `esp_err_t` after every call. A TX timeout leaves the settings unchanged. If a driver operation fails, the HAL attempts to restore the previous line settings. An `ESP_ERR_INVALID_STATE` during reconfiguration requires reinitializing the link before resuming.
@@ -187,49 +155,33 @@ Since `getConfig()` and `getBaudrate()` return plain integers, they can be saved
 * Automatic connection management and reconnection logic
 * Support for both client and server modes
 
-### Usage pattern
+### TCP setup on Arduino and ESP-IDF
 
-#### Legacy usage: TCP - Traditional approach (Arduino style)
-
-```cpp
-// Parameters
-uint16_t TCP_SERVER_PORT = 502;                         // Local server port
-IPAddress TCP_CLIENT_IP = IPAddress(192, 168, 1, 100);  // Remote server IP address
-uint16_t TCP_CLIENT_PORT = 502;                         // Remote server port
-
-// TCP server
-EthernetServer tcpServer(TCP_SERVER_PORT);
-tcpServer.begin();
-
-// TCP client
-EthernetClient tcpClient;
-tcpClient.connect(TCP_CLIENT_IP, TCP_CLIENT_PORT);
-```
-
-#### TCP - EZModbus approach (Arduino & ESP-IDF, same API)
+Start the network first. Choose the role that matches your application.
 
 ```cpp
-// Parameters
-uint16_t TCP_SERVER_PORT = 502;               // Local server port
-const char* TCP_CLIENT_IP = "192.168.1.100";  // Remote server IP address
-uint16_t TCP_CLIENT_PORT = 502;               // Remote server port
+// Listen for requests
+ModbusHAL::TCP listener(502);
+ModbusInterface::TCP serverPort(listener, Modbus::SERVER);
 
-// TCP server
-ModbusHAL::TCP tcpServer(TCP_SERVER_PORT);
-tcpServer.begin(); // Handles all TCP configuration
-
-// TCP client
-ModbusHAL::TCP tcpClient(TCP_CLIENT_IP, TCP_CLIENT_PORT);
-tcpClient.begin(); // Handles all TCP configuration & connection to remote server (returns a bool)
+bool startListener() {
+    return listener.begin() && serverPort.begin() == ModbusInterface::IInterface::SUCCESS;
+}
 ```
-
-The HAL TCP objects are then passed to Modbus interfaces:
 
 ```cpp
-ModbusInterface::TCP tcp(tcpServer, Modbus::SERVER);
-// or
-ModbusInterface::TCP tcp(tcpClient, Modbus::CLIENT);
+// Connect to a device
+ModbusHAL::TCP peer("192.168.1.10", 502);
+ModbusInterface::TCP clientPort(peer, Modbus::CLIENT);
+
+bool startClientPort() {
+    return peer.begin() && clientPort.begin() == ModbusInterface::IInterface::SUCCESS;
+}
 ```
+
+Use a nonzero port and four decimal IPv4 octets without leading zeros. For example, enter `192.168.1.10`. The HAL rejects `192.168.001.010` because lwIP can interpret `010` as octal 8. Short forms, hexadecimal, hostnames and `0.0.0.0` also fail.
+
+Startup attempts a connection for up to five seconds. A valid configuration can start even when the peer is offline. Check `isClientConnected()` for connection status. The next request can trigger a reconnect.
 
 !!! note
     * The HAL must outlive the interface using it: destroy the interface first, then stop or destroy the HAL.

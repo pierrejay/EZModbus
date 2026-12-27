@@ -387,12 +387,12 @@ static void testGatewayTimeout() {
     CHECK_OK(res, exc, "after bridge timeout");
     CHECK(v == 1002, "after bridge timeout: got %u", v);
 
-    server.setSlaveId(2);
+    CHECK(server.setSlaveId(2), "set slave ID to %u", unsigned(2));
     res = tcpGw.read(SLAVE_ID, Modbus::INPUT_REGISTER, 2, 1, &v, &exc);
     CHECK_EXC(res, exc, Modbus::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND, "old slave ID");
     res = tcpGw.read(2, Modbus::INPUT_REGISTER, 2, 1, &v, &exc);
     CHECK_OK(res, exc, "new slave ID");
-    server.setSlaveId(SLAVE_ID);
+    CHECK(server.setSlaveId(SLAVE_ID), "set slave ID to %u", unsigned(SLAVE_ID));
 }
 
 // Both clients hammer the server at once (one per interface)
@@ -452,11 +452,6 @@ static void testBurst() {
 // MAIN
 // ===================================================================================
 
-static bool waitReady(ModbusClient& c) {
-    for (int i = 0; i < 50 && !c.isReady(); i++) vTaskDelay(pdMS_TO_TICKS(100));
-    return c.isReady();
-}
-
 #define INIT(expr, ok) do { if ((expr) != (ok)) { printf("SMOKE FAIL: init %s\n", #expr); return; } } while (0)
 
 extern "C" void app_main(void) {
@@ -482,8 +477,6 @@ extern "C" void app_main(void) {
     INIT(bridge.begin(), ModbusBridge::SUCCESS);
     INIT(tcpDirect.begin(), ModbusClient::SUCCESS);
     INIT(tcpGw.begin(), ModbusClient::SUCCESS);
-    INIT(waitReady(tcpDirect), true);
-    INIT(waitReady(tcpGw), true);
 
     const uint32_t heapStart = esp_get_free_heap_size();
     const TickType_t start = xTaskGetTickCount();
@@ -496,6 +489,8 @@ extern "C" void app_main(void) {
     testAsync(tcpGw, "TCP -> bridge -> RTU");
     testDirectTimeout();
     testGatewayTimeout();
+    // The optional description must work in debug builds.
+    Modbus::Debug::LOG_FRAME(Modbus::Frame{});
     testLongRtuFramesUnderLoad();
     testBurst();
 

@@ -39,7 +39,7 @@ inline TickType_t TCP::pollExchange(TickType_t maxSleep) {
                       _isInitialized && queue.commitSend() &&
                       _tcpHAL.sendMsg(tx.data(), tx.size(), -1, &sock, connId) && sock >= 0;
     tx.clear();
-    queue.transmitted(sent, xTaskGetTickCount());
+    queue.transmitted(sent, xTaskGetTickCount(), _extendedSlaveIds);
     if (queue.waitingForReply()) _currentTransaction.set(sock, connId, tid);
     return 0; // Service one pending event, then recompute the deadline or send again.
 }
@@ -49,22 +49,25 @@ Modbus::RequestToken TCP::watchExchange(uint32_t id) {
     const Modbus::RequestToken closed{&expired, 0};
     if (_role != Modbus::SERVER || xTaskGetCurrentTaskHandle() != _rxTxTaskHandle) return closed;
     TransactionCtx* txn;
+    int socketNum;
+    uint32_t connId;
     {
         Lock guard(_txMutex);
         txn = findServerTransaction(id);
         if (!txn || txn->responseQueued) return closed;
         if (txn->watched) return {txn->watched, id};
+        socketNum = txn->socketNum;
+        connId = txn->connId;
     }
-    // Only this task can change the transaction's identity. Another task may
-    // queue a response while the HAL checks the connection, so check again.
-    auto* source = _tcpHAL.watchRequest(txn->socketNum, txn->connId, id);
+    // A reply can be queued or rejected while the HAL checks the connection.
+    auto* source = _tcpHAL.watchRequest(socketNum, connId, id);
     if (!source) return closed;
     Lock guard(_txMutex);
-    txn->watched = source;
-    if (txn->responseQueued) {
-        txn->revoke();
+    if (findServerTransaction(id) != txn || txn->responseQueued) {
+        source->revoke(id);
         return closed;
     }
+    txn->watched = source;
     return {source, id};
 }
 

@@ -29,10 +29,6 @@ Client::Result Client::transfer(Frame& frame, ExceptionCode* detail) {
     return ERR_EXCEPTION;
 }
 
-bool Client::isReady() {
-    return _isInitialized && _interface.available(_slot);
-}
-
 Client::Result Client::sendRequest(const Frame& request, Frame& response) {
     if (!_isInitialized) return ERR_NOT_INITIALIZED;
     if (_interface.onInterfaceTask()) return ERR_BUSY;

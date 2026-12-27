@@ -28,7 +28,7 @@ public:
         }
     }
 
-    Result begin() {
+    [[nodiscard]] Result begin() {
         if (ready) return SUCCESS;
         if (server.getRole() != SERVER || master.getRole() != MASTER) return ERR_INIT_FAILED;
 
@@ -63,13 +63,25 @@ private:
     Relay slots[Capacity];
     std::atomic<bool> ready{false};
 
+    static bool broadcast(const Interface& port, uint8_t id) {
+        return !port.checkExtendedSlaveIds() && isBroadcastId(id);
+    }
+
     void receive(const Frame& request, uint32_t id) {
         if (request.type != REQUEST) return;
+        // Never translate an addressed TCP write into a serial broadcast, or
+        // a serial broadcast into an addressed TCP operation.
+        const bool silent = broadcast(server, request.slaveId);
+        if (silent && master.checkExtendedSlaveIds()) return;
+        if (!silent && broadcast(master, request.slaveId)) {
+            reject(server, request, {nullptr, id}, GATEWAY_PATH_UNAVAILABLE);
+            return;
+        }
         if (!ready) {
             reject(server, request, {nullptr, id}, SLAVE_DEVICE_BUSY);
             return;
         }
-        const auto token = isBroadcastId(request.slaveId) ? RequestToken{} : server.watchExchange(id);
+        const auto token = silent ? RequestToken{} : server.watchExchange(id);
         if (!token.valid()) return;
         if (request.exceptionCode != NULL_EXCEPTION) {
             reject(server, request, token, request.exceptionCode);
@@ -88,9 +100,11 @@ private:
 
     static void completed(Exchange::Result result, const Frame* reply, void* ctx) {
         auto& slot = *static_cast<Relay*>(ctx);
-        if (!slot.upstream.valid() || isBroadcastId(slot.frame.slaveId)) return;
-        if (reply) slot.server->sendFrame(*reply, slot.upstream.id);
-        else if (result != Exchange::CANCELLED) {
+        if (!slot.upstream.valid() || broadcast(*slot.server, slot.frame.slaveId)) return;
+        if (reply) {
+            if (slot.server->sendFrame(*reply, slot.upstream.id) != Interface::SUCCESS)
+                Debug::LOG_MSG("Failed to queue Bridge response");
+        } else if (result != Exchange::CANCELLED) {
             const bool pathError = result == Exchange::ERR_TX_FAILED || result == Exchange::ERR_INVALID_FRAME;
             reject(*slot.server, slot.frame, slot.upstream,
                    pathError ? GATEWAY_PATH_UNAVAILABLE : GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND);
@@ -99,13 +113,14 @@ private:
 
     static void reject(Interface& server, const Frame& request,
                        RequestToken token, ExceptionCode code) {
-        if (isBroadcastId(request.slaveId) || !token.valid()) return;
+        if (broadcast(server, request.slaveId) || !token.valid()) return;
         Frame error;
         error.type = RESPONSE;
         error.slaveId = request.slaveId;
         error.fc = request.fc;
         error.exceptionCode = code;
-        server.sendFrame(error, token.id);
+        if (server.sendFrame(error, token.id) != Interface::SUCCESS)
+            Debug::LOG_MSG("Failed to queue Bridge exception");
     }
 };
 

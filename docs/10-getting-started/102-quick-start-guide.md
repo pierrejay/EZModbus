@@ -2,7 +2,7 @@
 
 This quick start guide presents the basic usage of EZModbus for `Client`, `Server` & `Bridge` applications, with the Arduino API.
 
-ESP-IDF only differs in not including `Arduino.h` & using the IDF-style struct for UART configuration (see [Core concepts > HAL wrappers](../20-core-concepts/205-hal-wrappers.md#uartrs485-ezmodbus-approach-esp-idf-api) for more information)
+For ESP-IDF, use the [IDF UART configuration](../20-core-concepts/205-hal-wrappers.md#esp-idf) and the ESP-IDF examples.
 
 ## Modbus Client
 
@@ -35,8 +35,10 @@ void setup() {
   Serial.begin(115200);  // Debug serial
 
   // Initialize UART + Modbus Client
-  uart.begin();
-  client.begin();
+  if (uart.begin() != ESP_OK || client.begin() != Modbus::Client::SUCCESS) {
+    Serial.println("Client startup failed");
+    while (true) delay(1000);
+  }
 
   Serial.println("✅ Modbus RTU client ready");
 }
@@ -161,13 +163,12 @@ void setup() {
   Serial.print("Connected to WiFi. IP address: ");
   Serial.println(WiFi.localIP());
   
-  // Initialize TCP & UART
-  tcpServer.begin();
-  uart.begin();
-  
-  // Start the bridge, it will automatically start the interfaces
-  bridge.begin();
-  
+  if (!tcpServer.begin() || uart.begin() != ESP_OK ||
+      bridge.begin() != Modbus::Bridge::SUCCESS) {
+    Serial.println("Bridge startup failed");
+    while (true) delay(1000);
+  }
+
   Serial.println("Modbus bridge initialized!");
 }
 
@@ -178,4 +179,4 @@ void loop() {
 }
 ```
 
-The bridge will automatically forward requests & responses in both directions.
+TCP requests for Unit IDs 1–247 go to the RTU bus. The Bridge returns the corresponding replies to TCP. [Unit ID 0 is rejected](../30-how-to-guides/302-modbus-bridge.md#bridge-configuration) to prevent a serial broadcast.

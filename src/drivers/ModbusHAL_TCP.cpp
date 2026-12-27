@@ -43,12 +43,8 @@ TCP::TCP(uint16_t serverPort) : TCP() {
 // Client constructor
 TCP::TCP(const char* serverIP, uint16_t port) : TCP() {
     _cfgMode = CfgMode::CLIENT;
-    if (serverIP) {
-        strncpy(_cfgIP, serverIP, sizeof(_cfgIP) - 1);
-        _cfgIP[sizeof(_cfgIP) - 1] = '\0';
-    } else {
-        _cfgIP[0] = '\0';
-    }
+    // A truncated hostname or malformed address can be a valid but different IP.
+    if (serverIP && strlen(serverIP) < sizeof(_cfgIP)) strcpy(_cfgIP, serverIP);
     _cfgPort = port;
 }
 
@@ -188,7 +184,12 @@ static void enableKeepAlive(int sock) {
 
 static uint32_t stringToIP(const char* ip_str) {
     struct in_addr addr;
-    if (inet_pton(AF_INET, ip_str, &addr) == 1) {
+    // lwIP also accepts short, hexadecimal and octal forms (e.g. .010 is .8).
+    // Only connect if the parsed destination prints exactly as entered.
+    char canonical[INET_ADDRSTRLEN];
+    if (inet_pton(AF_INET, ip_str, &addr) == 1 &&
+        inet_ntop(AF_INET, &addr, canonical, sizeof(canonical)) &&
+        strcmp(canonical, ip_str) == 0) {
         return addr.s_addr;
     }
     Modbus::Debug::LOG_MSGF("Invalid IP address format: %s", ip_str);
@@ -343,14 +344,17 @@ bool TCP::beginClient(const char* serverIP, uint16_t port) {
         Modbus::Debug::LOG_MSG("Client already running or server mode active.");
         return false;
     }
+    // Reject a bad destination before starting a task. A valid but temporarily
+    // unreachable peer can still reconnect on the first request.
+    if (!serverIP || !port || strlen(serverIP) >= sizeof(_cfgIP) || !stringToIP(serverIP)) {
+        Modbus::Debug::LOG_MSG("Invalid client IPv4 address or port");
+        return false;
+    }
     Modbus::Debug::LOG_MSGF("Beginning client to %s:%u", serverIP, port);
     _isServer = false;
     // Config stored when called directly: checked by the interface, target of the reconnections
     _cfgMode = CfgMode::CLIENT;
-    if (serverIP != _cfgIP) { // begin() passes the stored IP
-        strncpy(_cfgIP, serverIP ? serverIP : "", sizeof(_cfgIP) - 1);
-        _cfgIP[sizeof(_cfgIP) - 1] = '\0';
-    }
+    if (serverIP != _cfgIP) strcpy(_cfgIP, serverIP);
     _cfgPort = port;
 
     if (!setupClientSocket(serverIP, port)) {
@@ -789,15 +793,6 @@ Modbus::RequestStatus* TCP::watchRequest(int socketNum, uint32_t connId, uint32_
     Lock guard(_socketsMutex);
     if (!_isServer || !connId || connectionIdLocked(socketNum) != connId) return nullptr;
     return _requests.bind(connId, exchangeId);
-}
-
-bool TCP::isReady() {
-    if (!_isRunning) return false;
-    if (_isServer) {
-        return _listenSocket != -1;  // Server ready if listening
-    } else {
-        return _cfgMode == CfgMode::CLIENT;  // Client ready if configured
-    }
 }
 
 size_t TCP::readSocketData(int socketNum, uint8_t* dst, size_t maxLen, uint32_t connId, uint32_t* actualConnId) {

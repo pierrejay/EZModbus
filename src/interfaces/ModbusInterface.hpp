@@ -123,20 +123,16 @@ namespace ModbusInterface {
         /* @brief Initialize the interface
          * @return The result of the operation
          */
-        virtual Result begin() = 0;
+        [[nodiscard]] virtual Result begin() = 0;
 
-        // The interface owns the encoded reply on return. ERR_INVALID_FRAME can
-        // also mean a fallback exception was queued. Never retry that exchange.
-        virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
+        // SUCCESS queues the encoded reply. Errors queue nothing. The caller
+        // may reuse frame on return. TCP closes the transaction on ERR_INVALID_FRAME
+        // and leaves it untouched on ERR_INVALID_MSG_TYPE.
+        [[nodiscard]] virtual Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) = 0;
 
-        /* @brief Check if the interface is ready to transmit a frame
-         * @return true if the interface is ready, false otherwise
-         */
-        virtual bool isReady() = 0;
-        
         // Initiators share one queue and take turns. The caller owns the Exchange until close()
         // returns and must keep this interface alive throughout that interval.
-        Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
+        [[nodiscard]] Modbus::Exchange::Result submit(Modbus::Exchange& slot, const Modbus::Frame& request,
                                         Modbus::Exchange::ResponseCallback cb = nullptr,
                                         void* ctx = nullptr, Modbus::RequestToken upstream = {}) {
             using E = Modbus::Exchange;
@@ -151,8 +147,7 @@ namespace ModbusInterface {
 
         bool onInterfaceTask() { return xTaskGetCurrentTaskHandle() == getRxTxTaskHandle(); }
         virtual TaskHandle_t getRxTxTaskHandle() { return nullptr; }
-        bool available(const Modbus::Exchange& slot) { return _exchanges.available(slot); }
-        Modbus::Exchange::Result wait(Modbus::Exchange& slot, TickType_t ticks, Modbus::Frame& out) {
+        [[nodiscard]] Modbus::Exchange::Result wait(Modbus::Exchange& slot, TickType_t ticks, Modbus::Frame& out) {
             return _exchanges.wait(slot, ticks, out);
         }
         template<class Slot>
@@ -183,13 +178,13 @@ namespace ModbusInterface {
          * @param callback The callback to call when a message is received
          * @return The result of the operation
          */
-        Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr) {
+        [[nodiscard]] Result setRcvCallback(RcvCallbackFn fn, void* ctx = nullptr) {
             return addCallback(fn, ctx, false);
         }
 
         // TCP accepts every Unit ID. Only one application may produce replies,
         // while passive receive callbacks can still observe the same requests.
-        Result setResponder(RcvCallbackFn fn, void* ctx) {
+        [[nodiscard]] Result setResponder(RcvCallbackFn fn, void* ctx) {
             return addCallback(fn, ctx, checkCatchAllSlaveIds());
         }
 
@@ -253,7 +248,7 @@ namespace ModbusInterface {
         }
 
         /* @brief Get the extended slave IDs flag
-         * @return true if slave IDs above the RTU limit (up to 255) are valid on this interface
+         * @return true if this interface uses addressed Unit IDs 0–255
          */
         inline bool checkExtendedSlaveIds() const {
             return _extendedSlaveIds;
@@ -275,7 +270,7 @@ namespace ModbusInterface {
         Mutex _callbackMutex; 
         Modbus::Role _role;
         bool _catchAllSlaveIds = false; // Can be overridden by the derived class to ignore Slave ID field (especially TCP server)
-        bool _extendedSlaveIds = false; // Can be overridden by the derived class to accept slave IDs up to 255 (TCP Unit IDs)
+        bool _extendedSlaveIds = false; // TCP addresses 0–255. RTU reserves zero for broadcast.
 
     }; // class IInterface
 

@@ -53,7 +53,7 @@ A fixed table must be a nonempty `const` array. Sort first by type in this order
 3. `HOLDING_REGISTER`
 4. `INPUT_REGISTER`
 
-Addresses may repeat across different types. Overlaps within a type are invalid. Use `constexpr` and the optional `static_assert` above for a compile-time check. The Server also validates the map at startup. The old `EZMODBUS_SERVER_MAX_WORD_SIZE` flag is obsolete. See the [Word limits](../20-core-concepts/203-modbus-word.md).
+Addresses may repeat across different types. Overlaps within a type are invalid. Use `constexpr` and the optional `static_assert` above for a compile-time check. The Server also validates the map at startup. See the [Word limits](../20-core-concepts/203-modbus-word.md).
 
 Keep the interfaces, table, cells and handler contexts alive until the Server is destroyed. Declare them before the Server in the same scope. Use static storage for a map created inside a setup function.
 
@@ -62,6 +62,8 @@ Keep the interfaces, table, cells and handler contexts alive until the Server is
 The short form `{type, address, cell}` takes a `std::atomic<uint16_t>` for a register or an `std::atomic<bool>` for a bit. Inputs are read-only. Holding registers and coils are writable.
 
 Use `{type, address, width, read, write, context}` for validation, conversion or a group of addresses. A read handler is required. Omit the write handler to make even a holding register or coil read-only. The optional context is a pointer to application data. Retrieve it with `word.ctx<T>()` using the exact original type. Pass `nullptr` for the write handler if only the reader needs a context.
+
+Return `NULL_EXCEPTION` for success or a supported Modbus exception code on failure. An invalid code results in `SLAVE_DEVICE_FAILURE` (0x04). Broadcasts stay silent.
 
 Both handlers receive the Word, the values and the request description. The values buffer holds exactly `word.nbRegs` elements. Read handlers fill it and write handlers receive a const view. Each bit occupies one element containing 0 or 1. The library handles wire packing. Never retain the values pointer or a reference to the request after returning.
 
@@ -102,9 +104,9 @@ By default, an undefined address returns `ILLEGAL_DATA_ADDRESS`. Pass `false` as
 
 The Server checks the whole range and permissions first. Cutting through a Word or writing a read-only entry fails before any handler runs, even with gaps enabled.
 
-Handlers run in increasing address order. Return `NULL_EXCEPTION` for success. **The first exception stops the request.** Earlier writes remain applied. A failing handler may itself have side effects. The reply contains the exception code without a failure index. Read back the state before deciding whether to retry. Never rely on `isLast()` for cleanup.
+Handlers run in increasing address order. **The first exception stops the request.** Earlier writes remain applied. A failing handler may itself have side effects. The reply contains the exception code without a failure index. Read back the state before deciding whether to retry. Never rely on `isLast()` for cleanup.
 
-An unsupported function returns `ILLEGAL_FUNCTION`. A malformed quantity, byte count or coil value returns `ILLEGAL_DATA_VALUE`. Communication errors such as a bad RTU CRC are dropped. An unencodable reply triggers `SLAVE_DEVICE_FAILURE` when the transport can send an exception.
+An unsupported function returns `ILLEGAL_FUNCTION`. A malformed quantity, byte count or coil value returns `ILLEGAL_DATA_VALUE`. Communication errors such as a bad RTU CRC are dropped.
 
 ## Multi-interface setup
 
@@ -122,6 +124,6 @@ Standard RTU accepts IDs 1–247. Configuring the Server with zero matches every
 
 ## Unit ID for Modbus TCP
 
-A TCP Server accepts and echoes every Unit ID, including zero. A second Server or Bridge cannot claim the same TCP server interface. Passive receive callbacks can still observe frames. A Bridge forwarding a Unit ID zero write to RTU sends a silent broadcast.
+A TCP Server accepts and echoes every Unit ID, including zero. A second Server or Bridge cannot claim the same TCP server interface. Passive receive callbacks can still observe frames. A [TCP → RTU Bridge](302-modbus-bridge.md#bridge-configuration) rejects Unit ID zero with `GATEWAY_PATH_UNAVAILABLE` (0x0A). Nothing goes onto the serial bus.
 
 Several TCP connections can use one Server. A second pending request on the same connection receives `SLAVE_DEVICE_BUSY`. See [coupling components](303-coupling-modbus-components.md) for shared interfaces.

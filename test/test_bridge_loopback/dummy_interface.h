@@ -39,7 +39,6 @@ public:
         notifyCallbacks(frame, exchangeId); 
     }
     
-    bool isReady() override { return true; }
 
     uint32_t lastSentExchangeId = 0; // Exchange ID the last frame was sent with
 

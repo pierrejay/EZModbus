@@ -225,6 +225,7 @@ void readAlarms_Async() {
     };
 
     // Copy or consume the reply before returning from the interface task.
+    // For production, move console output to an application task.
     auto result = client.sendRequest(request, [](ModbusClient::Result status,
                                                  const Modbus::Frame* response, void*) {
         if (!response) {
@@ -278,5 +279,5 @@ void writeSetpoints_Callback() {
     }
 
     // Fire & forget: no need to wait for the request to complete!
-    // The callback will handle everything in the background
+    // The callback can run before sendRequest returns.
 }

@@ -46,7 +46,7 @@ void emulateSlave(const Modbus::Frame& frame, uint32_t id, void*) {
     auto reply = frame;
     reply.type = Modbus::RESPONSE;
     reply.data[0] = 100 + frame.regAddress;
-    peer.sendFrame(reply, id);
+    if (peer.sendFrame(reply, id) != ModbusInterface::IInterface::SUCCESS) Serial.println("Peer reply rejected");
 }
 
 void detached_reply_and_cancelled_write() {

@@ -13,11 +13,6 @@
 #define MULTI_START_ADDR        10
 #define MULTI_COUNT             50
 
-// For broadcast writes
-#define BROADCAST_SLAVE_ID      0x00
-#define BROADCAST_START_ADDR    100
-#define BROADCAST_COUNT         50
-
 // ModbusTestServer initialization functions
 #define MBT_INIT_START_REG                  0x00         // Default start register address
 #ifndef MBT_INIT_REG_COUNT

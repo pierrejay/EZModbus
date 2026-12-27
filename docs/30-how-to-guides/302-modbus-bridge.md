@@ -22,7 +22,7 @@ The Bridge requires interfaces with complementary roles:
 
 The Bridge reserves the responder before starting either interface. An existing TCP responder or a busy callback registry prevents startup. If initialization fails, the Bridge releases its reservation. Interfaces that already started keep running. Retry `begin()` from the application task once the conflict is resolved.
 
-Until startup completes, the Bridge answers unicast requests with `SLAVE_DEVICE_BUSY` and ignores broadcasts.
+During startup the Bridge can return `SLAVE_DEVICE_BUSY` for routable unicast requests. It ignores broadcasts until ready.
 
 ## Implementation example
 
@@ -36,23 +36,26 @@ ModbusHAL::TCP  tcpServer(PORT);
 ModbusInterface::RTU rtuIface(uart, Modbus::CLIENT);  // RTU as master
 ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);  // TCP as slave
 
-// Initialize physical interfaces
-uart.begin();
-tcpServer.begin();
-
-// Create and initialize bridge
 Modbus::Bridge bridge(rtuIface, tcpIface);
-if (bridge.begin() != Modbus::Bridge::SUCCESS) {
-    // Handle a registration conflict or an interface startup error.
-    return;
+
+bool startBridge() {
+    return uart.begin() == ESP_OK && tcpServer.begin() &&
+           bridge.begin() == Modbus::Bridge::SUCCESS;
 }
 ```
 
 ## Bridge configuration
 
-When setting up a Modbus bridge to connect different networks, there are two critical concepts to understand:
+| Incoming → outgoing | Address or Unit ID 0 |
+| --- | --- |
+| TCP → RTU | Return `GATEWAY_PATH_UNAVAILABLE` (0x0A) for a read or write. Nothing reaches the serial bus. |
+| TCP → TCP | Forward the request and relay the response, including any exception. |
+| RTU → TCP | Ignore the broadcast. No TCP request or RTU reply. |
+| RTU → RTU | Forward the broadcast write to the other bus without replying. |
 
-* Each incoming request borrows a relay from the Bridge and joins the same queue as local Clients. Requesters take turns: while a local Client waits, the Bridge sends one request at a time before giving way, so several upstream connections polling a silent device cannot starve it. The relayed requests keep their order. By default five relay slots are available, including active requests and broadcasts. Saturation of the relay pool or the queue produces `SLAVE_DEVICE_BUSY` for unicast. Each TCP connection can have one open request. Unit ID zero follows the initiating Client’s broadcast convention, including for a TCP destination. Only writes are forwarded and no reply is sent upstream.
+An RTU broadcast can affect every device on both serial segments. See [Modbus over Serial Line, §2.1](https://www.modbus.org/file/secure/modbusoverseriallegacy.pdf#page=7). Blocking the TCP to RTU conversion is an EZModbus routing policy.
+
+* Each admitted request borrows a relay and joins the same queue as local Clients. The Bridge yields to other requesters after each turn. The default pool holds five relays. A full pool or queue returns `SLAVE_DEVICE_BUSY` for addressed requests. Each TCP connection can have one open request.
 * When configuring the bridge, you must think from the perspective of your connection **relative to the host (microcontroller running EZModbus)**, not from the perspective of the device itself:
     * If you’re connecting to a Modbus slave device (like a sensor or actuator), that segment of your bridge must be configured as `MASTER`/`CLIENT`
     * If you’re connecting to a Modbus master device (like a PLC/SCADA system), that segment of your bridge must be configured as `SLAVE`/`SERVER`
@@ -78,7 +81,7 @@ The Bridge answers on behalf of the device behind it when that device can't, as 
 * `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` (0x0B) if the device misses the downstream interface’s response deadline (1 second after transmission by default), returns an inconsistent read quantity or write echo, or the downstream TCP connection drops after transmission
 * `GATEWAY_PATH_UNAVAILABLE` (0x0A) if the request can't be forwarded at all (e.g. Unit ID above 247 towards RTU)
 
-Set the response deadline on the downstream interface. This replaces the former third Bridge argument.
+Set the response deadline on the downstream interface.
 
 ```cpp
 ModbusInterface::RTU rtuIface(uart, Modbus::MASTER, 500);
@@ -91,4 +94,4 @@ The TCP server safety timeout includes time in the queue and connection setup. O
 
 A disconnect or expired upstream TCP transaction revokes a queued unicast. The interface checks again after a downstream TCP reconnect. Once committed, a write may execute even if the upstream peer has gone away. RTU has no disconnect signal or transaction ID. Allow enough time for the complete operation before issuing another request.
 
-Destroy the Bridge on an application task before either interface.
+Destroy the Bridge on an application task before either interface. If the Bridge is destroyed with a request pending, or the TCP server receives a request without a responder, that request can remain unanswered. Further requests on the same connection receive `SLAVE_DEVICE_BUSY` until the transaction expires (five seconds by default).

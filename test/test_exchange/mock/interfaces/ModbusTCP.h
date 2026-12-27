@@ -10,7 +10,7 @@ struct TCP {
     uint32_t connection = 41;
     bool connected = true;
     std::function<void()> connecting, sending, watching;
-    static constexpr size_t MAX_ACTIVE_SOCKETS = 4;
+    static constexpr size_t MAX_ACTIVE_SOCKETS = 6; // Allow a full five-relay Bridge plus one waiting peer.
     ConnectionRequests<MAX_ACTIVE_SOCKETS> watches;
     Modbus::RequestStatus* watchRequest(int, uint32_t conn, uint32_t id) {
         auto* status = watches.bind(conn, id);
@@ -44,7 +44,6 @@ namespace ModbusInterface {
 struct TCP : IInterface {
     TCP(ModbusHAL::TCP& hal, Modbus::Role role, uint32_t ms = EZMODBUS_RESPONSE_TIMEOUT_MS)
         : IInterface(ms), _tcpHAL(hal) { _role = role; _extendedSlaveIds = true; _catchAllSlaveIds = role == Modbus::SERVER; }
-    bool isReady() override { return _isInitialized; }
     ModbusHAL::TCP& _tcpHAL;
     bool _isInitialized = false;
     std::atomic<bool> wake{false};

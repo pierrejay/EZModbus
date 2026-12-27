@@ -122,7 +122,8 @@ UART::~UART() {
  */
 esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
     Lock guard(_driver_mutex);
-    if (!_config_valid || _current_hw_config.baud_rate <= 0) {
+    if (!_config_valid || _current_hw_config.baud_rate < int(MIN_BAUD_RATE) ||
+        _current_hw_config.baud_rate > int(MAX_BAUD_RATE)) {
         Modbus::Debug::LOG_MSGF("Port %d invalid (unrecognized Serial, out-of-range port or invalid config), cannot begin", (int)_uart_num);
         return ESP_ERR_INVALID_ARG;
     }
@@ -533,7 +534,7 @@ bool UART::isValidConfig(uint32_t flags) {
     const uint32_t dataBits = flags & 0xFF;
     const uint32_t parity = (flags >> 8) & 0xFF;
     const uint32_t stopBits = (flags >> 16) & 0xFF;
-    return dataBits <= (uint32_t)UART_DATA_8_BITS &&
+    return (flags >> 24) == 0 && dataBits <= (uint32_t)UART_DATA_8_BITS &&
            (parity == (uint32_t)UART_PARITY_DISABLE || parity == (uint32_t)UART_PARITY_EVEN || parity == (uint32_t)UART_PARITY_ODD) &&
            stopBits >= (uint32_t)UART_STOP_BITS_1 && stopBits <= (uint32_t)UART_STOP_BITS_2;
 }
@@ -587,8 +588,8 @@ uint32_t UART::convertArduinoConfig(uint32_t arduino_config) {
         case SERIAL_5O1: return CONFIG_5O1;
         case SERIAL_5O2: return CONFIG_5O2;
         default:
-            Modbus::Debug::LOG_MSGF("Unknown Arduino UART config: 0x%X. Defaulting to 8N1.", arduino_config);
-            return CONFIG_8N1;
+            Modbus::Debug::LOG_MSGF("Unknown Arduino UART config: 0x%X", arduino_config);
+            return UINT32_MAX; // Delegating constructor rejects invalid packed settings.
     }
 }
 

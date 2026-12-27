@@ -56,7 +56,10 @@ RTU::Result RTU::begin() {
 
     // Flush the buffers prior to starting the task
     _rxBuffer.clear();
-    _uartHAL.flush_input();
+    if (_uartHAL.flush_input() != ESP_OK) {
+        beginCleanup();
+        return Error(ERR_INIT_FAILED, "failed to flush UART input");
+    }
 
     // Configure the first RX frame before the task can start processing traffic.
     if (_uartHAL.setTimeoutMicroseconds(_silenceOverrideUs.load()) != ESP_OK) {
@@ -113,31 +116,16 @@ RTU::Result RTU::sendFrame(const Modbus::Frame& frame, uint32_t /*exchangeId*/) 
     if (!_isInitialized) return Error(ERR_NOT_INITIALIZED);
     if (!_txBuffer.empty()) return Error(ERR_BUSY, "TX already in progress");
 
-    const bool fallback = ModbusCodec::RTU::encode(frame, _txBuffer) != ModbusCodec::SUCCESS;
-    if (fallback) {
+    if (ModbusCodec::RTU::encode(frame, _txBuffer) != ModbusCodec::SUCCESS) {
         _txBuffer.clear();
-        if (Modbus::isBroadcastId(frame.slaveId) ||
-            !ModbusCodec::RTU::buildException(frame.slaveId, frame.fc, Modbus::SLAVE_DEVICE_FAILURE, _txBuffer)) {
-            _txBuffer.clear();
-            return Error(ERR_INVALID_FRAME, "encoding failed");
-        }
+        return Error(ERR_INVALID_FRAME, "encoding failed");
     }
 
     if (!postTaskEvent(TASK_TX_REQUEST)) {
         _txBuffer.clear();
         return Error(ERR_BUSY, "UART event queue full");
     }
-    return fallback ? Error(ERR_INVALID_FRAME, "encoding failed, replying SLAVE_DEVICE_FAILURE") : Success();
-}
-
-/* @brief Check if the interface is ready
- * @return True if the interface is ready to accept a new outgoing frame
- */
-bool RTU::isReady() {
-    if (!_isInitialized) return false;
-    if (_role == Modbus::MASTER) return _exchanges.hasSpace();
-    Lock guard(_txMutex, 0);
-    return guard.isLocked() && _txBuffer.empty();
+    return Success();
 }
 
 /* @brief Get the handle of the RX/TX task
@@ -259,7 +247,7 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
                 // still in the UART driver (they'd be read as the start of the next frame)
                 if (event.size > _rxBuffer.free_space()) {
                     _rxBuffer.clear();
-                    _uartHAL.flush_input();
+                    if (_uartHAL.flush_input() != ESP_OK) return Error(ERR_RX_FAILED, "UART flush failed");
                     return Error(ERR_RX_FAILED, "RX frame too long, flushing RX & UART buffers");
                 }
 
@@ -282,7 +270,7 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
                 // If read returned <0, it indicates an UART error, we flush everything
                 if (bytesActuallyRead < 0) {
                     _rxBuffer.clear();
-                    _uartHAL.flush_input();
+                    if (_uartHAL.flush_input() != ESP_OK) return Error(ERR_RX_FAILED, "UART flush failed");
                     return Error(ERR_RX_FAILED, "UART RX error from HAL, flushing RX & UART buffers");
                 }
 
@@ -306,7 +294,7 @@ RTU::Result RTU::handleUartEvent(const uart_event_t& event) {
         case UART_BUFFER_FULL: 
             // HW buffer full (Modbus peer is probably flooding us), we flush everything
             _rxBuffer.clear();
-            _uartHAL.flush_input(); 
+            if (_uartHAL.flush_input() != ESP_OK) return Error(ERR_RX_FAILED, "UART flush failed");
             return Error(ERR_RX_FAILED, "UART overflow/full, flushing RX & UART buffers");
         case UART_FRAME_ERR:
         case UART_PARITY_ERR:
