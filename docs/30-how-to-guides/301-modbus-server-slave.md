@@ -120,10 +120,12 @@ The fifth constructor argument is the mutex timeout in milliseconds. The default
 
 Use `server.setSlaveId(42)` from an application task. It waits for active handlers and returns `false` if an interface rejects the ID. Check wider values before passing them as a `uint8_t` ID. Never change the ID or destroy the Server from its handlers.
 
-Standard RTU accepts IDs 1–247. Configuring the Server with zero matches every address. Incoming RTU address zero is always a broadcast. Writes run silently and reads are ignored. On a shared RTU interface use distinct IDs.
+On RTU, configure a distinct ID from 1 to 247 for each Server on the bus. Setting the Server’s ID to 0 makes it answer every individual address. A write **received** at address 0 is a silent broadcast regardless of the configured ID. Reads at 0 are ignored.
 
 ## Unit ID for Modbus TCP
 
-A TCP Server accepts and echoes every Unit ID, including zero. A second Server or Bridge cannot claim the same TCP server interface. Passive receive callbacks can still observe frames. A [TCP → RTU Bridge](302-modbus-bridge.md#bridge-configuration) rejects Unit ID zero with `GATEWAY_PATH_UNAVAILABLE` (0x0A). Nothing goes onto the serial bus.
+An EZModbus TCP Server accepts every [Unit ID](../20-core-concepts/201-modbus-protocol-features.md#slave-ids-unit-ids-and-broadcasts) from 0 to 255 and echoes it in the reply. In a handler, use `req.isBroadcast()` to detect a serial broadcast. A TCP request with `req.slaveId == 0` still gets a reply.
+
+When one Server shares a map over RTU and TCP, the configured ID must fit the RTU range (0–247). It filters only RTU requests. A second Server or Bridge cannot claim the same TCP server interface. Passive receive callbacks can still observe frames.
 
 Several TCP connections can use one Server. A second pending request on the same connection receives `SLAVE_DEVICE_BUSY`. See [coupling components](303-coupling-modbus-components.md) for shared interfaces.

@@ -124,20 +124,14 @@ For raw requests, check the [Client result](../20-core-concepts/204-error-handli
 
 ## Handling broadcast requests
 
-| ID on the wire | RTU Slave ID | TCP Unit ID |
-| --- | --- | --- |
-| 0 | Broadcast writes only (FC05, FC06, FC15, FC16). No reply. | Addressed reads and writes. Reply expected. |
-| 1–247 | Addressed reads and writes. Reply expected. | Addressed reads and writes. Reply expected. |
-| 248–255 | Reserved. The Client rejects these IDs and the Server ignores them. | Addressed reads and writes. Reply expected. |
-
-Setting the [RTU Server’s own ID](301-modbus-server-slave.md#changing-the-slave-id-at-runtime) to 0 makes it answer every individual address from 1 to 247. Only the address on the wire determines whether a write is a broadcast. A TCP Server echoes the received Unit ID.
-
 !!! warning "RTU address 0 writes to every device on the bus"
-    Both `client.write(0, ...)` and a raw write request with `slaveId = 0` broadcast on RTU. Use addresses 1–247 for individual devices. Validate any configured address before assigning it to the 8-bit `Frame::slaveId` field.
+    Both `client.write(0, ...)` and a raw write with `slaveId = 0` broadcast on RTU. Use addresses 1–247 for individual devices. Validate any configured address before assigning it to the 8-bit `Frame::slaveId` field.
 
-The [Modbus serial specification, §2.1](https://www.modbus.org/file/secure/modbusoverseriallegacy.pdf#page=7) reserves address 0 for broadcast writes. A broadcast waits its turn. Success means transmission finished. Devices do not reply, so there is no confirmation that any device applied the write. The next queued request can start after the usual inter-frame silence. Allow extra processing time if your devices need it. A raw callback receives a local acknowledgement with the request metadata and an empty payload. Reads at address zero return `ERR_INVALID_FRAME`.
+An RTU broadcast waits its turn. `SUCCESS` means transmission finished. No device confirms that it applied the write. A raw callback receives a local acknowledgement with the request metadata and an empty payload. Reads at address 0 return `ERR_INVALID_FRAME`.
 
-On TCP, Unit ID 0 is addressed. Reads and writes wait for a reply or an exception. For a direct TCP device, the [Modbus TCP guide, p. 23](https://www.modbus.org/docs/Modbus_Messaging_Implementation_Guide_V1_0b.pdf#page=23) recommends 255 and also accepts 0. Check the routing rules of third-party gateways before writing to zero. The [EZModbus Bridge](302-modbus-bridge.md#bridge-configuration) refuses to convert a TCP request to a serial broadcast.
+After a broadcast, [allow time for every device to process the write](https://www.modbus.org/file/secure/modbusoverserial.pdf#page=10). EZModbus enforces the usual inter-frame silence and adds no separate turnaround delay. If devices need longer, keep the bus idle across all requesters, including the Bridge.
+
+On TCP, `client.write(0, ...)` waits for a reply or exception, just like a read. Use 255 for a direct TCP connection unless the device specifies another value. Check the [addressing rules](../20-core-concepts/201-modbus-protocol-features.md#slave-ids-unit-ids-and-broadcasts) before using 0 through a gateway.
 
 ## Setting custom request timeout
 

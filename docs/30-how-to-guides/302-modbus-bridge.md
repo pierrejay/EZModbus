@@ -49,16 +49,16 @@ bool startBridge() {
 !!! warning "Use the Bridge as the only responder on its RTU server segment"
     The Bridge listens to every valid slave address. Another slave’s FC05 or FC06 reply echoes the request, so the Bridge can forward the same write twice. On the RTU master side, the Bridge can talk to multiple slaves.
 
-The Bridge forwards IDs 1–247 unchanged. IDs 248–255 pass through a TCP → TCP Bridge. For TCP → RTU they return `GATEWAY_PATH_UNAVAILABLE` (0x0A) without serial transmission. An RTU input ignores them. [ID 0](300-modbus-client-master.md#handling-broadcast-requests) depends on both transports.
+The Bridge preserves the ID when forwarding. Its routing policy keeps [TCP Unit ID 0 and RTU broadcasts](../20-core-concepts/201-modbus-protocol-features.md#slave-ids-unit-ids-and-broadcasts) separate.
 
-| Incoming → outgoing | Address or Unit ID 0 |
-| --- | --- |
-| TCP → RTU | Return `GATEWAY_PATH_UNAVAILABLE` (0x0A) for a read or write. Nothing reaches the serial bus. |
-| TCP → TCP | Forward the request and relay the response, including any exception. |
-| RTU → TCP | Ignore the broadcast. No TCP request or RTU reply. |
-| RTU → RTU | Forward the broadcast write to the other bus without replying. |
+| Incoming → outgoing | ID 0 | IDs 1–247 | IDs 248–255 |
+| --- | --- | --- | --- |
+| TCP → RTU | Exception `0x0A` | Forward | Exception `0x0A` |
+| TCP → TCP | Forward and relay the reply | Forward | Forward |
+| RTU → TCP | Ignore | Forward | Ignore |
+| RTU → RTU | Forward the broadcast write without replying | Forward | Ignore |
 
-An RTU broadcast can affect every device on both serial segments. See [Modbus over Serial Line, §2.1](https://www.modbus.org/file/secure/modbusoverseriallegacy.pdf#page=7). Blocking the TCP to RTU conversion is an EZModbus routing policy.
+For TCP → RTU, the Bridge rejects reads and writes to IDs 0 and 248–255 with `GATEWAY_PATH_UNAVAILABLE` (0x0A) before sending anything on the serial bus. For RTU → RTU, a broadcast write can affect every device on both serial segments.
 
 * Each admitted request borrows a relay and joins the same queue as local Clients. The Bridge yields to other requesters after each turn. The default pool holds five relays. A full pool or queue returns `SLAVE_DEVICE_BUSY` for addressed requests. Each TCP connection can have one open request.
 * When configuring the bridge, you must think from the perspective of your connection **relative to the host (microcontroller running EZModbus)**, not from the perspective of the device itself:
