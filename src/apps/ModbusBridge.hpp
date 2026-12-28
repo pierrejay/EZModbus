@@ -58,6 +58,8 @@ private:
         Interface* server;
     };
     static constexpr size_t Capacity = QUEUE_SIZE + 1;
+    static_assert(Capacity < ExchangeQueue::Capacity,
+                  "EZMODBUS_BRIDGE_QUEUE_SIZE must leave room for a local Client in the interface queue");
     Interface& server;
     Interface& master;
     Relay slots[Capacity];

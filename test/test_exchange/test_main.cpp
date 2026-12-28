@@ -1056,6 +1056,32 @@ void every_requester_gets_its_turn() {
     TEST_ASSERT_EQUAL(10, g.server.replies.size());
 }
 
+void clients_arriving_during_a_bridge_turn_all_pass_before_its_next_one() {
+    // The Bridge has more requests waiting when both Clients submit.
+    Gateway g;
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, g.bridge.begin());
+    Client a(g.master), b(g.master);
+    TEST_ASSERT_EQUAL(Client::SUCCESS, a.begin());
+    TEST_ASSERT_EQUAL(Client::SUCCESS, b.begin());
+    for (uint32_t id = 1; id <= 3; ++id) g.server.receive(request(20 + id), id, 100 + id);
+    g.start(21);
+    Capture readA, readB;
+    TEST_ASSERT_TRUE(a.sendRequest(request(11), Capture::record, &readA) == Result::SUCCESS);
+    TEST_ASSERT_TRUE(b.sendRequest(request(12), Capture::record, &readB) == Result::SUCCESS);
+    g.reply(1);
+    g.start(11);
+    g.reply(2);
+    g.start(12); // Not another Bridge request first
+    g.reply(3);
+    g.start(22);
+    g.reply(4);
+    g.start(23);
+    g.reply(5);
+    TEST_ASSERT_EQUAL(1, readA.calls);
+    TEST_ASSERT_EQUAL(1, readB.calls);
+    TEST_ASSERT_EQUAL(3, g.server.replies.size());
+}
+
 void silent_device_polled_upstream_does_not_starve_client() {
     // Four upstream connections ask again as soon as they get their timeout. The
     // local Client's own device answers: it waits for one upstream timeout at most.
@@ -1198,14 +1224,12 @@ void bridge_admitted_write_survives_master_saturation() {
     TEST_ASSERT_EQUAL(4, g.server.replies[0].id);
     TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, g.server.replies[0].frame.exceptionCode);
     g.reply(101);
-    g.start(10); // The Bridge had the previous turn
-    g.reply(10);
-    g.start(2);
-    g.reply(102);
-    for (unsigned i = 11; i < address; ++i) {
+    for (unsigned i = 10; i < address; ++i) { // The Bridge had the previous turn
         g.start(i);
         g.reply(i);
     }
+    g.start(2);
+    g.reply(102);
     g.start(3);
     write.type = RESPONSE;
     g.uart.queue->receive(write, 1);
@@ -1672,6 +1696,7 @@ int main() {
     RUN_TEST(bridge_gives_way_to_client_and_skips_closed_waiter);
     RUN_TEST(dropped_request_does_not_use_up_a_turn);
     RUN_TEST(every_requester_gets_its_turn);
+    RUN_TEST(clients_arriving_during_a_bridge_turn_all_pass_before_its_next_one);
     RUN_TEST(silent_device_polled_upstream_does_not_starve_client);
     RUN_TEST(zero_is_never_translated_between_tcp_and_rtu);
     RUN_TEST(bridge_timeout_and_failure);

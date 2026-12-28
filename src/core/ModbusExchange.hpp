@@ -80,7 +80,7 @@ public:
         slot.context = ctx;
         slot.result = Result::PENDING;
         slot.busy = true;
-        queue[count++] = &slot;
+        enqueue(slot);
         return true;
     }
 
@@ -293,6 +293,17 @@ private:
             if (queue[i]->owner != lastOwner) return i;
         }
         return 0;
+    }
+
+    // The last requester served already had its turn: a request from anyone else goes
+    // ahead of what it still has waiting. Otherwise in order of arrival.
+    void enqueue(Exchange& slot) {
+        size_t index = count;
+        if (slot.owner != lastOwner) {
+            for (index = 0; index < count && queue[index]->owner != lastOwner;) ++index;
+        }
+        for (size_t i = count++; i > index; --i) queue[i] = queue[i - 1];
+        queue[index] = &slot;
     }
 
     // The other requests of the requester just served go behind everyone else,
