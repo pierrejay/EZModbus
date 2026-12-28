@@ -8,13 +8,13 @@ ROOT = Path(__file__).resolve().parents[1]
 COMMAND = [
     os.environ.get("CXX", "c++"), "-std=c++17", "-Werror=narrowing", "-Werror=unused-result",
     "-DNATIVE_TEST", "-include", "test/test_codec/mock/ModbusDebug.h",
-    "-Itest/test_exchange/mock", "-Isrc", "-fsyntax-only", "-x", "c++", "-",
+    "-Isrc", "-fsyntax-only", "-x", "c++", "-",
 ]
 
 
 def check(statement, diagnostic=None):
     source = f"""
-#include "test/test_exchange/host.hpp"
+#include "test/host.hpp"
 #include "apps/ModbusClient.h"
 using namespace Modbus;
 void probe(Client& client) {{ {statement} }}

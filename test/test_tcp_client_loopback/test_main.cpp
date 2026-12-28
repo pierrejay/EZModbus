@@ -3649,9 +3649,13 @@ void test_multi_interface_server_reqmutex_maxtimeout() {
     }
 
     // === TEST 1 SPECIFIC: Create server with slaveId=1 and UINT32_MAX timeout ===
+    static std::atomic<unsigned> active{0}, overlaps{0};
     static constexpr Modbus::Word test1Words[] = {
         {Modbus::HOLDING_REGISTER, 1000, 1, [](const Modbus::Word& word, uint16_t* outVals, const Modbus::RequestInfo&) -> Modbus::ExceptionCode {
-            outVals[0] = 0x1234;  // Test value
+            if (++active != 1) ++overlaps;
+            vTaskDelay(pdMS_TO_TICKS(20)); // Let the other interface attempt the same handler.
+            outVals[0] = 0x1234;
+            --active;
             return Modbus::NULL_EXCEPTION;
         }}
     };
@@ -3727,6 +3731,7 @@ void test_multi_interface_server_reqmutex_maxtimeout() {
     TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, tcpAnswer);
     TEST_ASSERT_EQUAL(0x1234, concurrentRtuResp.getRegister(0));
     TEST_ASSERT_EQUAL(0x1234, concurrentTcpResp.getRegister(0));
+    TEST_ASSERT_EQUAL(0, overlaps.load());
 }
 
 void test_multi_interface_server_reqmutex_nolock() {

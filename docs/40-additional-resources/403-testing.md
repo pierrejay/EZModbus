@@ -1,10 +1,9 @@
 # Testing
 
-EZModbus includes a comprehensive suite of `Unity`-based unit and integration tests that run on both native environments and real ESP32 hardware. The testing approach follows a progressive validation strategy:
+Run deterministic checks on the host and transport integration tests on the boards. Both use Unity.
 
-1. **Host tests** cover the codec, Exchange and Server in normal, debug and sanitizer builds.
-2. **Server Tests with Mock client (Arduino ESP32)** - Validate register storage and request handling
-3. **Full Client/Server Tests (Arduino ESP32)** - Complete full round-trip tests with the actual EZModbus classes
+* **Host** — Test the codec, register maps, queue and application logic in normal, debug and ASan/UBSan builds. Tests drive the production queue one operation at a time with explicit tick values. The single-threaded helpers in `test/host.hpp` never block or run tasks.
+* **ESP32** — Test the RTU and TCP implementations with FreeRTOS, UART drivers and lwIP. Use these suites for scheduling, contention, actual timeouts, reconnects and stack measurements.
 
 The hardware suites use an ESP32-S3 or ESP32-C6 in loopback mode.
 
@@ -17,8 +16,9 @@ Each test category ensures key functionality works as expected:
 
 **Exchange tests**
 
-* Native tests exercise the production Client, Bridge, shared queue and transport decisions with simulated I/O, including callback re-entry, destruction and reconnect.
-* The RTU and TCP Exchange loopback suites exercise the board tasks. The TCP suite uses a local lwIP peer.
+* `test_exchange` checks admission, fairness, cancellation, slot reuse, reply validation, tick wraparound and Bridge routing through `IInterface`. The host runs without the RTU and TCP tasks.
+* `test_exchange_rtu_loopback` checks concurrent Clients, callback teardown, stale replies buffered in the UART and a disconnected TCP writer sharing the RTU bus.
+* `test_exchange_tcp_loopback` checks late replies, abandoned writes, disconnects after transmission and revocation of a Bridge write during a downstream reconnect.
 
 **Codec tests:**
 
@@ -28,7 +28,7 @@ Each test category ensures key functionality works as expected:
 
 **Server tests**
 
-* `test_server` exercises table validation, packed bits, handler order, startup and concurrent requests on the host.
+* `test_server` exercises table validation, packed bits, handler order, startup and address filtering on the host.
 * `test_rtu_server_loopback` checks two RTU slave IDs, strict and sparse maps, malformed requests, exception replies and recovery.
 * `test_server_loopback` shares a map between RTU and TCP. It reads 125 registers and checks stack headroom with a floating-point formatting handler.
 
@@ -44,6 +44,7 @@ Each test category ensures key functionality works as expected:
 
 **TCP tests (client & server):**
 
+* Concurrent RTU and TCP requests to a shared Server and serialization of its handlers
 * Framing, connection identity (reused sockets), reconnection, keepalive
 * Interface & HAL lifecycle
 * ~60 test cases

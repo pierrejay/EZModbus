@@ -1,6 +1,5 @@
 #include <unity.h>
-#include <thread>
-#include "../test_exchange/host.hpp"
+#include "../host.hpp"
 #include "apps/ModbusServer.cpp"
 #include "apps/ModbusBridge.hpp"
 
@@ -545,65 +544,26 @@ void tcp_claim_rolls_back_and_rtu_servers_share_by_address() {
 }
 
 void busy_server_filters_addresses_before_answering() {
-    struct Gate { std::atomic<bool> entered{false}, release{false}; } gate;
+    FakeInterface tcp(true), rtu;
+    // Re-enter through the other interface while the handler owns the lock.
     const Word map[] = {{INPUT_REGISTER, 0, 1,
         [](const Word& w, uint16_t*, const RequestInfo&) {
-            auto& g = *w.ctx<Gate>();
-            g.entered = true;
-            while (!g.release) std::this_thread::yield();
+            auto& other = *w.ctx<FakeInterface>();
+            auto f = request(READ_INPUT_REGISTERS, 0, 1);
+            other.notifyCallbacks(f, 2);
+            f.slaveId = 8;
+            other.notifyCallbacks(f, 3);
+            f.slaveId = 0;
+            f.fc = WRITE_REGISTER;
+            other.notifyCallbacks(f, 4);
             return NULL_EXCEPTION;
-        }, nullptr, &gate}};
-    for (auto timeout : {0, 5}) {
-        gate.entered = gate.release = false;
-        FakeInterface tcp(true), rtu;
-        Server server({&tcp, &rtu}, map, 7, true, timeout);
-        TEST_ASSERT_TRUE(server.begin() == Server::SUCCESS);
-        auto f = request(READ_INPUT_REGISTERS, 0, 1);
-        std::thread holder([&] { tcp.notifyCallbacks(f, 1); });
-        while (!gate.entered) std::this_thread::yield();
-        rtu.notifyCallbacks(f, 2);
-        f.slaveId = 8;
-        rtu.notifyCallbacks(f, 3);
-        f.slaveId = 0;
-        f.fc = WRITE_REGISTER;
-        rtu.notifyCallbacks(f, 4);
-        gate.release = true;
-        holder.join();
-        TEST_ASSERT_EQUAL(1, rtu.transmissions);
-        TEST_ASSERT_EQUAL(2, rtu.lastId);
-        TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, rtu.reply.exceptionCode);
-    }
-}
-
-void simultaneous_interfaces_serialize_their_handlers() {
-    struct Shared {
-        std::atomic<int> active{0}, calls{0}, collisions{0};
-    } shared;
-    auto read = [](const Word& w, uint16_t* out, const RequestInfo& req) {
-        auto& state = *w.ctx<Shared>();
-        if (++state.active != 1) ++state.collisions;
-        std::this_thread::yield();
-        out[0] = req.slaveId;
-        ++state.calls;
-        --state.active;
-        return NULL_EXCEPTION;
-    };
-    FakeInterface rtu, tcp(true);
-    const Word map[] = {{INPUT_REGISTER, 0, 1, read, nullptr, &shared}};
-    Server server({&rtu, &tcp}, map, 7);
-    TEST_ASSERT_TRUE(server.begin() == ServerResult::SUCCESS);
-    auto run = [](FakeInterface& iface, uint8_t id) {
-        auto f = request(READ_INPUT_REGISTERS, 0, 1);
-        f.slaveId = id;
-        for (int i = 0; i < 500; ++i) iface.notifyCallbacks(f, i);
-    };
-    std::thread a(run, std::ref(rtu), 7), b(run, std::ref(tcp), 255);
-    a.join();
-    b.join();
-    TEST_ASSERT_EQUAL(1000, shared.calls.load());
-    TEST_ASSERT_EQUAL(0, shared.collisions.load());
-    TEST_ASSERT_EQUAL(7, rtu.reply.data[0]);
-    TEST_ASSERT_EQUAL(255, tcp.reply.data[0]);
+        }, nullptr, &rtu}};
+    Server server({&tcp, &rtu}, map, 7, true, 0);
+    TEST_ASSERT_TRUE(server.begin() == Server::SUCCESS);
+    tcp.notifyCallbacks(request(READ_INPUT_REGISTERS, 0, 1), 1);
+    TEST_ASSERT_EQUAL(1, rtu.transmissions);
+    TEST_ASSERT_EQUAL(2, rtu.lastId);
+    TEST_ASSERT_EQUAL(SLAVE_DEVICE_BUSY, rtu.reply.exceptionCode);
 }
 
 }
@@ -627,6 +587,5 @@ int main() {
     RUN_TEST(custom_transport_filter_does_not_change_broadcast_semantics);
     RUN_TEST(tcp_claim_rolls_back_and_rtu_servers_share_by_address);
     RUN_TEST(busy_server_filters_addresses_before_answering);
-    RUN_TEST(simultaneous_interfaces_serialize_their_handlers);
     return UNITY_END();
 }
