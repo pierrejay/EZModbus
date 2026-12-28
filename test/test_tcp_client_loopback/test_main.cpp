@@ -2597,14 +2597,14 @@ void test_hal_server_full_evicts_idle_connection() {
 // Rule: one response per transaction. An application answering twice (e.g. two receive callbacks
 // on the same server interface) gets its second response refused: the client receives one only.
 static std::atomic<ModbusInterface::IInterface::Result> secondResponseResult;
-static std::atomic<bool> watchRevoked;
+static std::atomic<uint32_t> watchRevoked;
 
 void test_server_one_response_per_transaction() {
     Modbus::Logger::logln();
     Modbus::Logger::logln("TEST_SERVER_ONE_RESPONSE_PER_TRANSACTION");
 
     secondResponseResult = ModbusInterface::IInterface::NODATA;
-    watchRevoked = false;
+    watchRevoked = 0;
     beginIsolatedServer([](const Modbus::Frame& request, uint32_t exchangeId) {
         Modbus::Frame response;
         response.clear();

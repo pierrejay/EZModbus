@@ -2081,7 +2081,7 @@ void test_destroy_while_transmitting() {
 // there is nothing to detach: every re-creation must succeed.
 static constexpr int RECREATE_STRESS_CYCLES = 20;
 static volatile bool rxStressRunning = false;
-static std::atomic<bool> rxStressSent{false};
+static std::atomic<uint32_t> rxStressSent{0};
 static StaticTask_t rxStressTaskTcb;
 static StackType_t rxStressTaskStack[2048];
 
@@ -2089,7 +2089,7 @@ static StackType_t rxStressTaskStack[2048];
 static void rxStressSenderTask(void*) {
     const uint8_t garbage[8] = { 0x55, 0xAA, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 };
     while (rxStressRunning) {
-        if (mbt_uart.write(garbage, sizeof(garbage)) == sizeof(garbage)) rxStressSent = true;
+        if (mbt_uart.write(garbage, sizeof(garbage)) == sizeof(garbage)) rxStressSent = 1;
         vTaskDelay(pdMS_TO_TICKS(2));
     }
     rxStressRunning = true; // Ack: the task no longer uses the UART

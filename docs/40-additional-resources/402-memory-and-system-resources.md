@@ -65,7 +65,7 @@ Default object sizes in bytes from PlatformIO loopback builds on ESP32-S3 and ES
 | Object | ESP32-S3 | ESP32-C6 |
 | --- | ---: | ---: |
 | Client | 408 | 408 |
-| Server excluding map and application data | 144 | 144 |
+| Server excluding map and application data | 148 | 148 |
 | Bridge with five relay slots | 1532 | 1532 |
 | RTU interface | 5464 | 5464 |
 | TCP interface | 6596 | 6592 |

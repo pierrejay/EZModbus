@@ -102,7 +102,7 @@ bool Server::acceptsId(uint8_t id) const {
 // Startup is single-threaded. Don't admit requests until all bindings exist.
 Server::Result Server::begin() {
     if (ready) return SUCCESS;
-    if (!acceptsId(slaveId)) return ERR_INIT_FAILED;
+    if (!acceptsId(getSlaveId())) return ERR_INIT_FAILED;
     for (size_t i = 0; i < count; ++i) {
         const auto* source = bindings[i].source;
         if (source->getRole() != SERVER) return ERR_INIT_FAILED;
@@ -130,12 +130,12 @@ Server::Result Server::begin() {
             return ERR_INIT_FAILED;
         }
     }
-    ready = true;
+    ready = 1;
     return SUCCESS;
 }
 
 void Server::detach() {
-    ready = false;
+    ready = 0;
     for (size_t i = 0; i < attached; ++i)
         configASSERT(!bindings[i].source->onInterfaceTask());
     while (attached) {
@@ -154,7 +154,7 @@ void Server::handle(Interface& source, const Frame& request, uint32_t id) {
     const bool broadcast = !source.checkExtendedSlaveIds() && isBroadcastId(request.slaveId);
     if (broadcast && !detail::isWrite(request.fc)) return;
     const auto matches = [&] {
-        const auto current = slaveId.load();
+        const auto current = getSlaveId();
         return source.checkCatchAllSlaveIds() || broadcast || !current || request.slaveId == current;
     };
     if (!matches()) return;

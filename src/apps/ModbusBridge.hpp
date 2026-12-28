@@ -42,7 +42,7 @@ public:
             server.removeRcvCallbacks(this);
             return ERR_INIT_FAILED;
         }
-        ready = true;
+        ready = 1;
         return SUCCESS;
     }
 
@@ -63,7 +63,7 @@ private:
     Interface& server;
     Interface& master;
     Relay slots[Capacity];
-    std::atomic<bool> ready{false};
+    std::atomic<uint32_t> ready{0};
 
     static bool broadcast(const Interface& port, uint8_t id) {
         return !port.checkExtendedSlaveIds() && isBroadcastId(id);

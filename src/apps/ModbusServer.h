@@ -57,8 +57,8 @@ private:
     size_t attached = 0;
     WordTable map{};
     WordStoreBase* builder = nullptr;
-    std::atomic<bool> ready{false};
-    std::atomic<uint8_t> slaveId{1};
+    std::atomic<uint32_t> ready{0};
+    std::atomic<uint32_t> slaveId{1};
     TickType_t waitTicks = portMAX_DELAY;
     bool rejectUndefined = true;
     Mutex mutex;
@@ -90,7 +90,7 @@ public:
 
     // Configure the map and start the server from one application task.
     [[nodiscard]] Result begin();
-    uint8_t getSlaveId() const { return slaveId.load(); }
+    uint8_t getSlaveId() const { return static_cast<uint8_t>(slaveId.load()); }
     // Waits for current handlers. Never call from a handler on this server.
     [[nodiscard]] bool setSlaveId(uint8_t id) {
         if (!acceptsId(id)) return false;
