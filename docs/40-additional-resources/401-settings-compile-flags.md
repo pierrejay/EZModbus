@@ -72,7 +72,8 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 ### ModbusBridge.hpp
 
 * **`EZMODBUS_BRIDGE_QUEUE_SIZE`**
-    * The Bridge stores this many relays plus one. The default of 4 provides five relay slots at 304 bytes each on S3 and C6. The interface queue is shared with local Clients, one turn each. The maximum is 6, so that a Client always finds room next to a full Bridge.
+    * The Bridge stores this many relays plus one. The default of 4 provides five relay slots at 304 bytes each on S3 and C6. The minimum setting is 1.
+    * The interface queue holds eight waiting requests shared by all Clients and Bridges. Increasing the relay count leaves this limit unchanged. A full queue returns `ERR_BUSY` to a local Client or `SLAVE_DEVICE_BUSY` to an addressed request through the Bridge.
 
 ### ModbusRTU.h
 
