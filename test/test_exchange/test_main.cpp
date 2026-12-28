@@ -46,26 +46,6 @@ struct Bus {
     }
 };
 
-void disconnect_and_transaction_expiry_revoke_only_their_request() {
-    ModbusHAL::ConnectionRequests<2> watches;
-    auto* a = watches.bind(10, 1);
-    auto* b = watches.bind(11, 2);
-    RequestToken first{a, 1}, second{b, 2};
-    TEST_ASSERT_TRUE(first.valid() && second.valid());
-    TEST_ASSERT_NULL(watches.bind(12, 3));
-    watches.disconnect(10);
-    TEST_ASSERT_FALSE(first.valid());
-    TEST_ASSERT_TRUE(second.valid());
-    RequestToken replacement{watches.bind(12, 3), 3};
-    TEST_ASSERT_EQUAL_PTR(a, replacement.source);
-    a->revoke(1); // Late cleanup of the old transaction
-    TEST_ASSERT_TRUE(replacement.valid());
-    TEST_ASSERT_FALSE(first.valid());
-    b->revoke(2); // Server safety timeout or queued response
-    TEST_ASSERT_FALSE(second.valid());
-    TEST_ASSERT_TRUE(replacement.valid());
-}
-
 void fifo_and_unread_completion() {
     Bus bus;
     LocalExchange a, b;
@@ -259,8 +239,29 @@ void wake_signals_coalesce_until_consumed() {
     TEST_ASSERT_EQUAL(2, posts);
 }
 
+void connection_loss_completes_only_the_active_write() {
+    Bus bus;
+    LocalExchange writer, reader;
+    Capture lost, next;
+    auto write = request(10);
+    write.fc = WRITE_REGISTER;
+    TEST_ASSERT_TRUE(bus.q.submit(writer, write, Capture::record, &lost));
+    TEST_ASSERT_TRUE(bus.q.submit(reader, request(20), Capture::record, &next));
+    bus.start(10);
+    bus.q.connectionLost();
+    bus.q.connectionLost();
+    TEST_ASSERT_EQUAL(1, lost.calls);
+    TEST_ASSERT_EQUAL(Result::ERR_CONNECTION_LOST, lost.result);
+    TEST_ASSERT_EQUAL(0, next.calls);
+    bus.start(20);
+    bus.receive(response(222), 1);
+    TEST_ASSERT_EQUAL(1, next.calls);
+    TEST_ASSERT_EQUAL(222, next.reply.data[0]);
+    TEST_ASSERT_FALSE(bus.q.prepareTx(bus.tx));
+}
+
 void abandoned_write_never_reaches_transport_and_next_runs() {
-    ModbusHAL::ConnectionRequests<1> watches;
+    RequestStatus status;
     Bus bus;
     LocalExchange local, relay;
     Capture abandoned, next;
@@ -269,11 +270,10 @@ void abandoned_write_never_reaches_transport_and_next_runs() {
     write.data[0] = 123;
     TEST_ASSERT_TRUE(bus.q.submit(local, request(1)));
     bus.start(1);
-    auto* a = watches.bind(10, 601);
-    bus.q.submit(relay, write, Capture::record, &abandoned, {a, 601});
-    watches.disconnect(10);
-    auto* b = watches.bind(11, 602);
-    a->revoke(601);
+    status.id = 601;
+    bus.q.submit(relay, write, Capture::record, &abandoned, {&status, 601});
+    status.revoke(601);
+    status.id = 602;
     bus.receive(response(), 1);
     Frame out;
     TEST_ASSERT_TRUE(bus.q.wait(local, 0, out) == Result::SUCCESS);
@@ -282,7 +282,7 @@ void abandoned_write_never_reaches_transport_and_next_runs() {
     TEST_ASSERT_EQUAL(1, abandoned.calls);
     TEST_ASSERT_TRUE(abandoned.result == Result::CANCELLED);
     TEST_ASSERT_EQUAL(NULL_MSG, abandoned.reply.type);
-    TEST_ASSERT_TRUE(bus.q.submit(relay, request(12), Capture::record, &next, {b, 602}));
+    TEST_ASSERT_TRUE(bus.q.submit(relay, request(12), Capture::record, &next, {&status, 602}));
     bus.start(12, 2);
     bus.receive(response(456), 3);
     TEST_ASSERT_EQUAL(1, next.calls);
@@ -290,14 +290,14 @@ void abandoned_write_never_reaches_transport_and_next_runs() {
 }
 
 void cancellation_after_commit_keeps_bus_until_reply() {
-    ModbusHAL::ConnectionRequests<1> watches;
+    RequestStatus status;
     Bus bus;
     LocalExchange relay, local;
     Capture committed;
-    auto* a = watches.bind(10, 601);
-    bus.q.submit(relay, request(1), Capture::record, &committed, {a, 601});
+    status.id = 601;
+    bus.q.submit(relay, request(1), Capture::record, &committed, {&status, 601});
     TEST_ASSERT_TRUE(bus.q.prepareTx(bus.tx));
-    watches.disconnect(10);
+    status.revoke(601);
     bus.q.transmitted(true, 1, false);
     TEST_ASSERT_TRUE(bus.q.submit(local, request(2)));
     TEST_ASSERT_FALSE(bus.q.prepareTx(bus.tx));
@@ -1151,7 +1151,6 @@ void typed_client_uses_the_same_fifo() {
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(disconnect_and_transaction_expiry_revoke_only_their_request);
     RUN_TEST(fifo_and_unread_completion);
     RUN_TEST(cancelled_write_never_reaches_wire);
     RUN_TEST(destroy_during_tx);
@@ -1162,6 +1161,7 @@ int main() {
     RUN_TEST(broadcast_acknowledges_tx_without_echoing_payload);
     RUN_TEST(terminal_paths);
     RUN_TEST(wake_signals_coalesce_until_consumed);
+    RUN_TEST(connection_loss_completes_only_the_active_write);
     RUN_TEST(abandoned_write_never_reaches_transport_and_next_runs);
     RUN_TEST(cancellation_after_commit_keeps_bus_until_reply);
     RUN_TEST(callback_resubmits_behind_waiter_and_keeps_reply);

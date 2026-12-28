@@ -68,6 +68,26 @@ bool respond(uint16_t tid, uint16_t value) {
     return ::send(peer, bytes, sizeof(bytes), 0) == sizeof(bytes);
 }
 
+void disconnect_and_transaction_expiry_revoke_only_their_request() {
+    ModbusHAL::ConnectionRequests<2> watches;
+    auto* a = watches.bind(10, 1);
+    auto* b = watches.bind(11, 2);
+    Modbus::RequestToken first{a, 1}, second{b, 2};
+    TEST_ASSERT_TRUE(first.valid() && second.valid());
+    TEST_ASSERT_NULL(watches.bind(12, 3));
+    watches.disconnect(10);
+    TEST_ASSERT_FALSE(first.valid());
+    TEST_ASSERT_TRUE(second.valid());
+    Modbus::RequestToken replacement{watches.bind(12, 3), 3};
+    TEST_ASSERT_EQUAL_PTR(a, replacement.source);
+    a->revoke(1); // Late cleanup of the old transaction
+    TEST_ASSERT_TRUE(replacement.valid());
+    TEST_ASSERT_FALSE(first.valid());
+    b->revoke(2); // Server safety timeout or queued response
+    TEST_ASSERT_FALSE(second.valid());
+    TEST_ASSERT_TRUE(replacement.valid());
+}
+
 void start_tcp() {
     TEST_ASSERT_EQUAL(ESP_OK, esp_netif_init());
     listener = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -207,6 +227,7 @@ void setup() {
     Serial.begin(115200);
     vTaskDelay(pdMS_TO_TICKS(1000));
     UNITY_BEGIN();
+    RUN_TEST(disconnect_and_transaction_expiry_revoke_only_their_request);
     RUN_TEST(start_tcp);
     RUN_TEST(silent_peer_reports_response_timeout_with_defaults);
     RUN_TEST(late_response_is_not_delivered_to_next_client);

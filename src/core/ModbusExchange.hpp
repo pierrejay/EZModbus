@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/ModbusCodec.hpp"
-#include "core/ModbusRequestToken.hpp"
 
 namespace Modbus {
 
