@@ -150,9 +150,8 @@ public:
         {
             Lock guard(mutex);
             if (meta.type != NULL_MSG || !count) return false;
-            const size_t index = nextTurn();
-            active = queue[index];
-            remove(index);
+            active = queue[0];
+            remove(0);
             const Frame& request = active->frame;
             if (request.type != REQUEST || encode(request, tx) != ModbusCodec::SUCCESS) {
                 done = finish(Result::ERR_INVALID_FRAME);
@@ -285,14 +284,6 @@ private:
             immediate = 0;
             vTaskDelay(1);
         }
-    }
-
-    // The first request from anyone but the last requester served, else the first.
-    size_t nextTurn() const {
-        for (size_t i = 0; i < count; ++i) {
-            if (queue[i]->owner != lastOwner) return i;
-        }
-        return 0;
     }
 
     // The last requester served already had its turn: a request from anyone else goes
