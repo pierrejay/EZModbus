@@ -111,23 +111,99 @@ void callback_queues_next_and_ignores_blocking_budget() {
     TEST_ASSERT_EQUAL(106, state.secondValue);
 }
 
-void silent_async_request_yields_to_blocking_client() {
-    std::atomic<Result> outcome{Result::PENDING};
+// A late FC03 reply already in the driver must be drained before the next
+// request goes out. Both replies have the same size, slave and function.
+void drain_late_reply_before_next_request() {
+    struct State {
+        Modbus::Frame late = readRequest(99);
+        Result outcome = Result::PENDING;
+        bool buffered = false;
+    } state;
+    state.late.type = Modbus::RESPONSE;
+    state.late.data[0] = 199;
     auto cb = [](Result result, const Modbus::Frame*, void* ctx) {
-        static_cast<std::atomic<Result>*>(ctx)->store(result);
+        auto& s = *static_cast<State*>(ctx);
+        s.outcome = result;
+        // Hold the master task in its timeout callback until the real UART
+        // has received the stale frame. The peer runs on a separate task.
+        if (peer.sendFrame(s.late, 0) != ModbusInterface::IInterface::SUCCESS) return;
+        const auto start = xTaskGetTickCount();
+        while (masterUart.available() < 7 && xTaskGetTickCount() - start < pdMS_TO_TICKS(100))
+            vTaskDelay(1);
+        s.buffered = masterUart.available() >= 7;
     };
     Modbus::Frame out;
     Result accepted, next;
     {
         Client async(master, 10);
         TEST_ASSERT_EQUAL(Modbus::Client::SUCCESS, async.begin());
-        accepted = async.sendRequest(readRequest(99), cb, &outcome);
+        accepted = async.sendRequest(readRequest(99), cb, &state);
         next = patient.sendRequest(readRequest(7), out);
     }
-    TEST_ASSERT_TRUE(accepted == Result::SUCCESS);
-    TEST_ASSERT_TRUE(next == Result::SUCCESS);
-    TEST_ASSERT_TRUE(outcome.load() == Result::ERR_TIMEOUT);
+    TEST_ASSERT_EQUAL(Result::SUCCESS, accepted);
+    TEST_ASSERT_EQUAL(Result::ERR_TIMEOUT, state.outcome);
+    TEST_ASSERT_TRUE(state.buffered);
+    TEST_ASSERT_EQUAL(Result::SUCCESS, next);
     TEST_ASSERT_EQUAL(107, out.data[0]);
+}
+
+void concurrent_clients_share_one_bus() {
+    // Separate FreeRTOS callers must each get their own register value.
+    static std::atomic<unsigned> done{0}, errors{0};
+    auto poll = [](void* arg) {
+        const auto address = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(arg));
+        {
+            Client client(master);
+            if (client.begin() != Client::SUCCESS) ++errors;
+            for (unsigned i = 0; i < 10; ++i) {
+                uint16_t value = 0;
+                if (client.read(1, Modbus::HOLDING_REGISTER, address, 1, &value) != Client::SUCCESS ||
+                    value != 100 + address) ++errors;
+            }
+        }
+        ++done;
+        vTaskDelete(nullptr);
+    };
+    unsigned started = 0;
+    for (uintptr_t i = 0; i < Modbus::ExchangeQueue::Capacity; ++i)
+        started += xTaskCreate(poll, "poll", 4096, reinterpret_cast<void*>(10 + i), 3, nullptr) == pdPASS;
+    const auto start = xTaskGetTickCount();
+    while (done != started && xTaskGetTickCount() - start < pdMS_TO_TICKS(5000)) vTaskDelay(1);
+    TEST_ASSERT_EQUAL(Modbus::ExchangeQueue::Capacity, started);
+    TEST_ASSERT_EQUAL(started, done.load());
+    TEST_ASSERT_EQUAL(0, errors.load());
+}
+
+void destruction_joins_callback_and_withdraws_queued_write() {
+    struct State {
+        Client* client;
+        Modbus::Frame write = readRequest(10);
+        std::atomic<Result> queued{Result::PENDING};
+        std::atomic<unsigned> finished{0};
+    } state;
+    state.write.fc = Modbus::WRITE_REGISTER;
+    const auto before = writes.load();
+    {
+        Client client(master);
+        TEST_ASSERT_EQUAL(Client::SUCCESS, client.begin());
+        state.client = &client;
+        auto cb = [](Result, const Modbus::Frame*, void* ctx) {
+            auto& s = *static_cast<State*>(ctx);
+            s.queued = s.client->sendRequest(s.write, [](Result, const Modbus::Frame*, void*) {});
+            vTaskDelay(pdMS_TO_TICKS(100));
+            s.finished = 1;
+        };
+        TEST_ASSERT_EQUAL(Result::SUCCESS, client.sendRequest(readRequest(8), cb, &state));
+        const auto start = xTaskGetTickCount();
+        while (state.queued == Result::PENDING && xTaskGetTickCount() - start < pdMS_TO_TICKS(500)) vTaskDelay(1);
+    }
+    const auto joined = state.finished.load();
+    Modbus::Frame reply;
+    TEST_ASSERT_EQUAL(Result::SUCCESS, patient.sendRequest(readRequest(9), reply));
+    TEST_ASSERT_EQUAL(Result::SUCCESS, state.queued.load());
+    TEST_ASSERT_EQUAL(1, joined);
+    TEST_ASSERT_EQUAL(before, writes.load());
+    TEST_ASSERT_EQUAL(109, reply.data[0]);
 }
 
 constexpr uint16_t port = 15502;
@@ -210,7 +286,9 @@ void setup() {
     RUN_TEST(detached_reply_and_cancelled_write);
     RUN_TEST(no_reply_releases_bus);
     RUN_TEST(callback_queues_next_and_ignores_blocking_budget);
-    RUN_TEST(silent_async_request_yields_to_blocking_client);
+    RUN_TEST(drain_late_reply_before_next_request);
+    RUN_TEST(concurrent_clients_share_one_bus);
+    RUN_TEST(destruction_joins_callback_and_withdraws_queued_write);
     RUN_TEST(disconnected_writer_and_reused_tid);
     UNITY_END();
 }

@@ -39,17 +39,17 @@ Modbus::Frame readRequest(uint16_t address) {
     return frame;
 }
 
-bool acceptPeer() {
+bool acceptPeer(int seconds = 2) {
     fd_set read;
     FD_ZERO(&read);
     FD_SET(listener, &read);
-    timeval timeout{2, 0};
+    timeval timeout{seconds, 0};
     if (::select(listener + 1, &read, nullptr, nullptr, &timeout) != 1) return false;
     peer = ::accept(listener, nullptr, nullptr);
     return peer >= 0 && !::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 }
 
-bool readFrame(uint16_t address, uint16_t& tid) {
+bool readFrame(uint16_t address, uint16_t& tid, uint8_t fc = 3) {
     uint8_t bytes[12];
     size_t read = 0;
     while (read < sizeof(bytes)) {
@@ -58,7 +58,7 @@ bool readFrame(uint16_t address, uint16_t& tid) {
         read += n;
     }
     tid = (bytes[0] << 8) | bytes[1];
-    const uint8_t expected[] = {0, 0, 0, 6, 255, 3, uint8_t(address >> 8), uint8_t(address), 0, 1};
+    const uint8_t expected[] = {0, 0, 0, 6, 255, fc, uint8_t(address >> 8), uint8_t(address), 0, 1};
     return !memcmp(bytes + 2, expected, sizeof(expected));
 }
 
@@ -127,9 +127,12 @@ void queued_write_expires_before_send() {
 }
 
 void next_request_reconnects() {
-    TEST_ASSERT_EQUAL(Result::SUCCESS, first.sendRequest(readRequest(39), Answer::record, &lost));
+    auto write = readRequest(39);
+    write.fc = Modbus::WRITE_REGISTER;
+    write.data[0] = 1;
+    TEST_ASSERT_EQUAL(Result::SUCCESS, first.sendRequest(write, Answer::record, &lost));
     uint16_t abandoned;
-    TEST_ASSERT_TRUE(readFrame(39, abandoned));
+    TEST_ASSERT_TRUE(readFrame(39, abandoned, 6));
     TEST_ASSERT_EQUAL(Result::SUCCESS, second.sendRequest(readRequest(40), Answer::record, &reconnected));
     ::close(peer);
     peer = -1;
@@ -140,6 +143,63 @@ void next_request_reconnects() {
     TEST_ASSERT_TRUE(respond(tid, 400));
     TEST_ASSERT_TRUE(reconnected.wait() == Result::SUCCESS);
     TEST_ASSERT_EQUAL(400, reconnected.value);
+}
+
+// Fill the downstream listen backlog so lwIP must retry the connection.
+// The upstream writer goes away before we allow that connection to finish.
+void bridge_drops_write_revoked_during_reconnect() {
+    static ModbusHAL::TCP upstream(port + 1);
+    static ModbusInterface::TCP server(upstream, Modbus::SERVER);
+    static Modbus::Bridge bridge(server, master);
+    static std::atomic<unsigned> admitted{0};
+    TEST_ASSERT_TRUE(upstream.begin());
+    TEST_ASSERT_EQUAL(Modbus::Bridge::SUCCESS, bridge.begin());
+    TEST_ASSERT_EQUAL(ModbusInterface::IInterface::SUCCESS, server.setRcvCallback(
+        [](const Modbus::Frame&, uint32_t, void*) { ++admitted; }));
+
+    ::close(peer);
+    peer = -1;
+    auto start = xTaskGetTickCount();
+    while (hal.isClientConnected() && xTaskGetTickCount() - start < pdMS_TO_TICKS(1000)) vTaskDelay(1);
+    TEST_ASSERT_FALSE(hal.isClientConnected());
+    auto connectTo = [](uint16_t dest) {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(dest);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) return fd;
+        ::close(fd);
+        return -1;
+    };
+    int filler = connectTo(port);
+    int writer = connectTo(port + 1);
+    TEST_ASSERT_TRUE(filler >= 0 && writer >= 0);
+    const uint8_t write[] = {0, 7, 0, 0, 0, 6, 0, 6, 0, 41, 0, 42};
+    TEST_ASSERT_EQUAL(sizeof(write), ::send(writer, write, sizeof(write), 0));
+    start = xTaskGetTickCount();
+    while (!admitted && xTaskGetTickCount() - start < pdMS_TO_TICKS(1000)) vTaskDelay(1);
+    TEST_ASSERT_EQUAL(1, admitted.load());
+    vTaskDelay(pdMS_TO_TICKS(50));
+    TEST_ASSERT_FALSE(hal.isClientConnected());
+    ::close(writer);
+    start = xTaskGetTickCount();
+    while (upstream.getActiveSocketCount() && xTaskGetTickCount() - start < pdMS_TO_TICKS(1000)) vTaskDelay(1);
+    TEST_ASSERT_EQUAL(0, upstream.getActiveSocketCount());
+
+    TEST_ASSERT_TRUE(acceptPeer()); // Remove the filler.
+    ::close(filler);
+    ::close(peer);
+    // No other request has been submitted. Accept proves the write had
+    // already started a reconnect before its upstream connection closed.
+    TEST_ASSERT_TRUE(acceptPeer(5));
+    static Answer next;
+    TEST_ASSERT_EQUAL(Result::SUCCESS, first.sendRequest(readRequest(42), Answer::record, &next));
+    uint16_t tid;
+    TEST_ASSERT_TRUE(readFrame(42, tid)); // No write to 41 on this connection.
+    TEST_ASSERT_TRUE(respond(tid, 420));
+    TEST_ASSERT_EQUAL(Result::SUCCESS, next.wait());
+    TEST_ASSERT_EQUAL(420, next.value);
 }
 }
 
@@ -152,6 +212,7 @@ void setup() {
     RUN_TEST(late_response_is_not_delivered_to_next_client);
     RUN_TEST(queued_write_expires_before_send);
     RUN_TEST(next_request_reconnects);
+    RUN_TEST(bridge_drops_write_revoked_during_reconnect);
     if (peer >= 0) ::close(peer);
     if (listener >= 0) ::close(listener);
     UNITY_END();
