@@ -5,7 +5,7 @@ Three layers, from cheapest to most realistic:
 | What | Where | Runs |
 |---|---|---|
 | `build_examples.sh`: every `examples/esp-idf` app + the `smoke` app (normal & `EZMODBUS_DEBUG`), compile-only | GitHub CI (IDF × target matrix), or locally | Nothing flashed |
-| C++17 Client and coil list checks (`python3 ci/check_api.py`), then codec, Exchange and Server suites, plain, under ASan/UBSan and with debug formatting (`pio test -e native -e native-san -e native-debug`) | GitHub CI, or locally | On the host |
+| Codec, Exchange and Server suites, plain, under ASan/UBSan and with debug formatting (`pio test -e native -e native-san -e native-debug`) | GitHub CI, or locally | On the host |
 | `smoke.sh`: the `smoke` app flashed and run on a board, for a chosen IDF version | Locally (bench with Docker) | On the chip |
 
 The PlatformIO Unity suites (`pio test -e s3` / `-e c6`, Arduino core) stay the
