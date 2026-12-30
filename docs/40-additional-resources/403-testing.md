@@ -36,25 +36,22 @@ Each test category ensures key functionality works as expected:
 
 * `test_hal_lifecycle` checks UART ownership, recovery from an invalid format and RTU attachment. On boards with PSRAM it also checks that startup rejects unsupported task storage. The test uses UART0 and requires a separate USB console.
 
-**RTU client tests:**
+**RTU client tests** (`test_rtu_client_loopback`)
 
 * Sync & async operations
 * Timeout handling, error recovery, interface lifecycle
-* ~60 test cases
 
-**TCP tests (client & server):**
+**TCP tests (client & server)** (`test_tcp_client_loopback`)
 
 * Concurrent RTU and TCP requests to a shared Server and serialization of its handlers
 * Framing, connection identity (reused sockets), reconnection, keepalive
 * Interface & HAL lifecycle
-* ~60 test cases
 
-**Bridge tests**
+**Bridge tests** (`test_bridge_loopback`)
 
 * Round-trip operation, gateway exceptions, lifecycle
 * Client and Bridge lifetime and response quantity checks
 * Server corner cases on dummy interfaces (busy server, Word store), Logger first use
-* ~20 test cases
 
 For more details on the testing methodology, see the `test/` directory of the lib.
 
@@ -84,9 +81,9 @@ pio test -e s3 -f test_server_loopback
 
 ## ESP-IDF checks
 
-The GitHub CI compiles the ESP-IDF examples and a smoke test app (normal & debug builds)
-against the local library sources, for ESP-IDF v5.4, v5.5 & v6.1 on several chips, and runs
-the codec, Exchange and Server tests (plain and under sanitizers).
+GitHub Actions compiles the ESP-IDF examples and builds the smoke test app with and without debug logging
+against the checked-out library sources on ESP-IDF v5.4, v5.5 and v6.1 across several chips.
+The host job runs the codec, Exchange and Server suites in normal, ASan/UBSan and debug builds.
 
 The smoke test app wires clients, a server and a bridge together on one board (TCP over
 127.0.0.1, RTU over two cross-wired UARTs) and checks itself. `ci/smoke.sh` builds, flashes

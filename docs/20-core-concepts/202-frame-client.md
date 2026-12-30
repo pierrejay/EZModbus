@@ -279,7 +279,7 @@ bool Frame::getInt16(int16_t& target, size_t regIndex, ByteOrder order) const;
 
 **Return value:** All getters return a boolean indicating success:
 
-- `true`: Value successfully extracted and written to the `result` parameter
+- `true`: Value successfully extracted and written to the `target` parameter
 - `false`: Error occurred (insufficient data, invalid register index, etc.)
 
 **Parameters:**

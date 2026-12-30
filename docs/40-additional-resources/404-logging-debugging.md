@@ -27,6 +27,7 @@ When the FreeRTOS tick is longer than 5 ms (for example, 10 ms at 100 Hz), the l
 - **Arduino/PlatformIO:** logs go to `Serial` by default (i.e. USB CDC on most ESP32 boards). You can redirect to another `HardwareSerial` with `EZMODBUS_LOG_OUTPUT`.
 
 - **ESP-IDF:** logs go to the IDF console (`printf` to stdout). The console destination is configured in menuconfig: `ESP System Settings → Channel for console output` (USB CDC/JTAG or UART).
-    Request timeouts and callbacks run on the interface task. Check its remaining stack with debug traces enabled.
+
+On both frameworks, the interface task handles response timeouts and runs request callbacks. Check its remaining stack with debug traces enabled.
 
 Other debug settings are explained in the [Settings (compile flags)](../40-additional-resources/401-settings-compile-flags.md) section.

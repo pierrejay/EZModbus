@@ -95,9 +95,11 @@ if (uart.begin() != ESP_OK) return;
       long or timing-critical external bus, set `EZMODBUS_HAL_UART_LP_SCLK=LP_UART_SCLK_XTAL_D2`
       to derive the LP-UART clock from the crystal (more accurate, but unavailable in deep sleep).
 
-The HAL RTU object is then passed to the Modbus interface:
+After `begin()` succeeds, calling `setRS485Mode(true)` without a configured DE/RTS pin returns `ESP_ERR_INVALID_ARG` and leaves the mode unchanged.
 
-```
+Pass the UART HAL object to the RTU interface.
+
+```cpp
 ModbusInterface::RTU rtu(uart, Modbus::CLIENT);
 ```
 

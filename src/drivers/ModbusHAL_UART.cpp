@@ -111,7 +111,8 @@ UART::~UART() {
 /* @brief Initialize the UART driver
  * @param out_event_queue: The event queue to use for the driver
  * @param intr_alloc_flags: The interrupt allocation flags
- * @return ESP_OK on success, ESP_ERR_INVALID_STATE if the driver is already installed
+ * @return ESP_OK on success, ESP_ERR_INVALID_ARG for an invalid port, format or baud rate,
+ *         ESP_ERR_INVALID_STATE if the driver is already installed
  */
 esp_err_t UART::begin(QueueHandle_t* out_event_queue, int intr_alloc_flags) {
     Lock guard(_driver_mutex);
@@ -222,6 +223,7 @@ void UART::detachRTU() {
 }
 
 /* @brief Deinitialize the UART driver
+ * @return ESP_OK on success or if already stopped, ESP_ERR_INVALID_STATE while an RTU interface is attached
  */
 esp_err_t UART::end() {
     Lock guard(_driver_mutex);
@@ -409,8 +411,7 @@ esp_err_t UART::waitTxLocked(TickType_t budget, int64_t earliestUs) const {
 /* @brief Set the RS485 mode of the UART driver
  * @param enable: True to enable RS485 mode, false to disable
  * @return ESP_OK on success, ESP_ERR_INVALID_STATE if the driver is not installed
- * @note If the DE/RTS pin is not available, the driver will fall back to UART mode
- * @note This function should only be called after the IDF driver has been installed
+ * @return ESP_ERR_INVALID_ARG if enabling RS485 without a DE/RTS pin
  */
 esp_err_t UART::setRS485Mode(bool enable) {
     Lock guard(_driver_mutex);

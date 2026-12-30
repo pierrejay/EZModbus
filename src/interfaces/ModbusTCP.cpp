@@ -604,7 +604,7 @@ TickType_t TCP::pollExchange(TickType_t maxSleep) {
 /* @brief Main task for the RX/TX operations
  * @brief - Waits for the next event in the queues (TCP HAL event or TX request)
  * @brief - Calls handleTxRequest() or processReceivedFrame() accordingly
- * @brief - Kills itself if _isInitialized becomes false
+ * @brief - Suspends on shutdown for deletion by killRxTxTask()
  * @param tcp: The pointer to the TCP interface
  * @note This task is started in begin()
  */

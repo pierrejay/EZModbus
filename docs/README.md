@@ -4,7 +4,7 @@
 
 EZModbus is a **C++ Modbus RTU/TCP library based on FreeRTOS**, designed for ESP32 projects on Arduino & ESP-IDF.
 
-It aims to offers a refreshing alternative to other Modbus implementations by prioritizing user experience, flexibility and efficiency, with a fully asynchronous & event-driven approach.
+It aims to offer a refreshing alternative to other Modbus implementations by prioritizing user experience, flexibility and efficiency, with a fully asynchronous & event-driven approach.
 
 This documentation covers most aspects of the library from installation to advanced usage, with practical examples and API reference.
 

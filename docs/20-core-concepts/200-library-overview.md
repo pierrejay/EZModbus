@@ -21,7 +21,7 @@ Once initialized, the library handles all the low-level details:
     * **Bridge**: link any two interfaces (RTU↔︎TCP, RTU↔︎RTU, TCP↔︎TCP) for transparent proxying
 * **Standards Compliance**
     * 3.5-character silent intervals for RTU, broadcast rules, exception code semantics
-    * Full coverage of all common Modbus Function Codes (0x01–0x10)
+    * Support for Modbus function codes 0x01–0x06, 0x0F and 0x10
 * **Memory Approach**
     * Request queues and frame buffers have fixed capacity. See [memory requirements](../40-additional-resources/402-memory-and-system-resources.md) for driver and TCP startup allocations.
     * The Server borrows a fixed Word table or a WordStore built at startup.
@@ -56,8 +56,8 @@ namespace Modbus {
 
 // Frame encoding/decoding
 namespace ModbusCodec {
-    namespace RTU { /* ... */ }     // RTU frame codec
-    namespace TCP { /* ... */ }     // TCP frame codec
+    class RTU;                      // RTU frame codec
+    class TCP;                      // TCP frame codec
 }
 
 // Transport layer management

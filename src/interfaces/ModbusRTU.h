@@ -118,7 +118,7 @@ private:
     // added to / removed from a set)
     QueueHandle_t _rxEventQueue = nullptr;
     enum TaskEvent : int {
-        TASK_WAKE_UP = UART_EVENT_MAX,  // Wake up the task so that it checks _isInitialized
+        TASK_WAKE_UP = UART_EVENT_MAX,  // Wake the task for a queued request or shutdown
         TASK_TX_REQUEST                 // A frame is ready in _txBuffer
     };
     bool postTaskEvent(TaskEvent taskEvent);

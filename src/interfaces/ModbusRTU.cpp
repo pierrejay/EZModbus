@@ -425,7 +425,7 @@ void RTU::processNextEvent() {
 /* @brief Main task for the RX/TX operations
  * @brief - Waits for the next event in the queues (UART event or TX request)
  * @brief - Calls handleUartEvent() or handleTxRequest() accordingly
- * @brief - Kills itself if _isInitialized becomes false
+ * @brief - Suspends on shutdown for deletion by killRxTxTask()
  * @param rtu: The pointer to the RTU interface
  * @note This task is started in begin()
  */
