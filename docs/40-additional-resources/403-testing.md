@@ -1,14 +1,12 @@
 # Testing
 
-EZModbus includes a comprehensive suite of `Unity`-based unit and integration tests that run on both native environments and real ESP32 hardware. The testing approach follows a progressive validation strategy:
+Run deterministic checks on the host and transport integration tests on the boards. Both use Unity.
 
-1. **Codec Tests (native)** - Validate encoding/decoding & frame data conversion functions in a desktop environment
-2. **Server Tests with Mock client (Arduino ESP32)** - Validate register storage and request handling
-3. **Full Client/Server Tests (Arduino ESP32)** - Complete full round-trip tests with the actual EZModbus classes
+* **Host** — Test the codec, register maps, queue and application logic in normal, debug and ASan/UBSan builds. Tests drive the production queue one operation at a time with explicit tick values. The single-threaded helpers in `test/host.hpp` never block or run tasks.
+* **ESP32** — Test the RTU and TCP implementations with FreeRTOS, UART drivers and lwIP. Use these suites for scheduling, contention, actual timeouts, reconnects and stack measurements.
 
-For the two latter steps, we used an ESP32-S3 dev board connected in “loopback mode”:
+The hardware suites use an ESP32-S3 or ESP32-C6 in loopback mode.
 
-* Server and Client tasks are allocated on two different cores for truly parallel operation
 * For Modbus RTU, two physical UART interfaces are used and linked together (RX1 to TX2 and vice-versa)
 * For Modbus TCP, we use the internal loopback from LwIP (127.0.0.1) so that both server and client running on the same board can communicate without needing to be connected to an actual LAN or WiFi AP
 
@@ -16,51 +14,60 @@ For the two latter steps, we used an ESP32-S3 dev board connected in “loopback
 
 Each test category ensures key functionality works as expected:
 
+**Exchange tests**
+
+* `test_exchange` checks admission, fairness, cancellation, slot reuse, reply validation, tick wraparound and Bridge routing through `IInterface`. The host runs without the RTU and TCP tasks.
+* `test_exchange_rtu_loopback` checks concurrent Clients, callback teardown, stale replies buffered in the UART and a disconnected TCP writer sharing the RTU bus.
+* `test_exchange_tcp_loopback` checks late replies, abandoned writes, disconnects after transmission and revocation of a Bridge write during a downstream reconnect.
+
 **Codec tests:**
 
 * Encoding/decoding for all function codes + frame data conversion
 * CRC, MBAP, reg count, error handling
 * ~1500 frame tests
 
-**RTU server tests:**
+**Server tests**
 
-* Word storage
-* Request & exception handling (malformed requests, unencodable responses)
-* ~40 test cases
+* `test_server` exercises table validation, packed bits, handler order, startup and address filtering on the host.
+* `test_rtu_server_loopback` checks two RTU slave IDs, strict and sparse maps, malformed requests, exception replies and recovery.
+* `test_server_loopback` shares a map between RTU and TCP. It reads 125 registers and checks stack headroom with a floating-point formatting handler.
 
-**RTU client tests:**
+**HAL lifecycle**
+
+* `test_hal_lifecycle` checks UART ownership, recovery from an invalid format and RTU attachment. On boards with PSRAM it also checks that startup rejects unsupported task storage. The test uses UART0 and requires a separate USB console.
+
+**RTU client tests** (`test_rtu_client_loopback`)
 
 * Sync & async operations
 * Timeout handling, error recovery, interface lifecycle
-* ~60 test cases
 
-**TCP tests (client & server):**
+**TCP tests (client & server)** (`test_tcp_client_loopback`)
 
+* Concurrent RTU and TCP requests to a shared Server and serialization of its handlers
 * Framing, connection identity (reused sockets), reconnection, keepalive
 * Interface & HAL lifecycle
-* ~60 test cases
 
-**Bridge tests**
+**Bridge tests** (`test_bridge_loopback`)
 
 * Round-trip operation, gateway exceptions, lifecycle
-* Client request engine concurrency (timeouts, TX results, synchronous fallback)
+* Client and Bridge lifetime and response quantity checks
 * Server corner cases on dummy interfaces (busy server, Word store), Logger first use
-* ~20 test cases
 
 For more details on the testing methodology, see the `test/` directory of the lib.
 
 ## Running tests with PlatformIO
 
-The `platformio.ini` file defines host environments (`native`, `native-san`) and one environment
+The `platformio.ini` file defines host environments (`native`, `native-san`, `native-debug`) and one environment
 per hardware board (`s3` and `c6`). Each board environment runs all hardware suites;
 use `-f` to select an individual suite.
 
-It requires [pioarduino](https://github.com/pioarduino)'s `espressif32` platform to be installed before running the tests  (except `test_codec` which is compiled & run on the host machine), and the ESP32 board to be properly wired & connected via USB to the computer.
+It requires [pioarduino](https://github.com/pioarduino)'s `espressif32` platform to be installed before running the tests  (except for the host suites `test_codec`, `test_exchange` and `test_server`), and the ESP32 board to be properly wired & connected via USB to the computer.
 
 ```bash
-# Run codec tests on the host (plain, then under AddressSanitizer & UBSan)
+# Run codec, Exchange and Server tests on the host
 pio test -e native
-pio test -e native-san
+pio test -e native-san    # AddressSanitizer and UBSan
+pio test -e native-debug  # Production formatter with a test log sink
 
 # Run all hardware suites on a wired XIAO ESP32-S3 or ESP32-C6
 pio test -e s3
@@ -69,13 +76,14 @@ pio test -e c6
 # Run one hardware suite on a selected board
 pio test -e s3 -f test_rtu_client_loopback
 pio test -e c6 -f test_rtu_server_loopback
+pio test -e s3 -f test_server_loopback
 ```
 
 ## ESP-IDF checks
 
-The GitHub CI compiles the ESP-IDF examples and a smoke test app (normal & debug builds)
-against the local library sources, for ESP-IDF v5.4, v5.5 & v6.1 on several chips, and runs
-the codec tests (plain & under sanitizers).
+GitHub Actions compiles the ESP-IDF examples and builds the smoke test app with and without debug logging
+against the checked-out library sources on ESP-IDF v5.4, v5.5 and v6.1 across several chips.
+The host job runs the codec, Exchange and Server suites in normal, ASan/UBSan and debug builds.
 
 The smoke test app wires clients, a server and a bridge together on one board (TCP over
 127.0.0.1, RTU over two cross-wired UARTs) and checks itself. `ci/smoke.sh` builds, flashes

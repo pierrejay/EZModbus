@@ -41,6 +41,38 @@
 
 namespace ModbusHAL {
 
+// Stable addresses even when the HAL compacts its socket array. The socket
+// lock serializes bind and disconnect. The server may revoke a single request
+// under its own lock, without calling the bridge or taking the socket lock.
+template<std::size_t N>
+class ConnectionRequests {
+public:
+    Modbus::RequestStatus* bind(uint32_t connection, uint32_t request) {
+        if (!connection || !request) return nullptr;
+        for (auto& entry : entries) {
+            if (!entry.status.id.load()) {
+                entry.connection = connection;
+                entry.status.id.store(request);
+                return &entry.status;
+            }
+        }
+        return nullptr;
+    }
+
+    void disconnect(uint32_t connection) {
+        for (auto& entry : entries) {
+            if (entry.connection == connection) entry.status.id.store(0);
+        }
+    }
+
+private:
+    struct Entry {
+        uint32_t connection = 0;
+        Modbus::RequestStatus status;
+    };
+    Entry entries[N];
+};
+
 class TCP {
 public:
     enum CfgMode { UNINIT, SERVER, CLIENT };
@@ -68,49 +100,38 @@ public:
     static constexpr int MAX_EMPTY_HITS = 3;                   // Max empty rounds before anti-spin pause
     static constexpr uint32_t ANTI_SPIN_DELAY_MS = 10;        // Anti-spin EAGAIN delay (10ms)
 
-    // Structure for messages exchanged between HAL and Modbus layer
-    struct TCPMsg {
-        uint8_t payload[MAX_MODBUS_FRAME_SIZE];
-        size_t len;
-        int socketNum;  // Socket descriptor: source (RX) or destination (TX)
-    };
-
     TCP();
     explicit TCP(uint16_t serverPort);                       // Server
     TCP(const char* serverIP, uint16_t port);                // Client
     ~TCP();
 
-    // // Storage for FreeRTOS objects
-    // StaticTask_t _tcpTaskBuf;
-    // StackType_t _tcpTaskStack[TCP_TASK_STACK_SIZE];
-    StaticQueue_t _rxQueueBuf;
-    uint8_t _rxQueueStorage[RX_QUEUE_SIZE * sizeof(int)];
     // Disable copy and assign
     TCP(const TCP&) = delete;
     TCP& operator=(const TCP&) = delete;
 
     // Setup methods
-    bool begin();
-    bool beginServer(uint16_t port, uint32_t ip = INADDR_ANY);
-    bool beginClient(const char* serverIP, uint16_t port);
+    [[nodiscard]] bool begin();
+    [[nodiscard]] bool beginServer(uint16_t port, uint32_t ip = INADDR_ANY);
+    [[nodiscard]] bool beginClient(const char* serverIP, uint16_t port);
     void stop();
 
     // Main API
     // Connection IDs (non-zero) tell apart two successive connections reusing the same socket number:
     // pass the ID of the connection an operation is meant for, 0 to skip the check
     // (client mode: a send bound to a connection fails instead of reconnecting)
-    bool sendMsg(const uint8_t* payload, const size_t len, const int destSocket = -1, int* actualSocket = nullptr,
+    [[nodiscard]] bool sendMsg(const uint8_t* payload, const size_t len, const int destSocket = -1, int* actualSocket = nullptr,
                  uint32_t connId = 0, uint32_t* actualConnId = nullptr);
-    size_t readSocketData(int socketNum, uint8_t* dst, size_t maxLen, uint32_t connId = 0, uint32_t* actualConnId = nullptr);
+    [[nodiscard]] size_t readSocketData(int socketNum, uint8_t* dst, size_t maxLen, uint32_t connId = 0, uint32_t* actualConnId = nullptr);
     void closeConnection(int socketNum, uint32_t connId);
-    bool ensureClientConnected(uint32_t* connId = nullptr);
+    [[nodiscard]] bool ensureClientConnected(uint32_t* connId = nullptr);
 
     // Monitoring
     size_t getActiveSocketCount();
     bool isServerRunning() const;
     bool isClientConnected();
     bool isConnectionAlive(int socketNum, uint32_t connId);
-    bool isReady();
+    // Server only. Bind while dispatching a request on the TCP task.
+    Modbus::RequestStatus* watchRequest(int socketNum, uint32_t connId, uint32_t exchangeId);
 
     // Get HAL configuration mode (server/client/uninit)
     CfgMode getMode() const { return _cfgMode; }
@@ -122,9 +143,11 @@ public:
     bool detachRxQueue(QueueSetHandle_t set);
 
 private:
+    StaticQueue_t _rxQueueBuf;
+    uint8_t _rxQueueStorage[RX_QUEUE_SIZE * sizeof(int)];
+
     // Task for handling socket events and data
     static void tcpTask(void* param);
-    // TaskHandle_t _tcpTaskHandle; -> defined in public to allow access from tests code
     StaticTask_t _tcpTaskBuf;
     StackType_t _tcpTaskStack[TCP_TASK_STACK_SIZE];
     void runTcpTask(); // Internal method called by the FreeRTOS task
@@ -141,6 +164,7 @@ private:
     std::atomic<uint32_t> _tcpTaskParked{0}; // Set by the task once it no longer uses this object (see stop())
     QueueHandle_t _rxQueue;
     // Fixed-size storage for active sockets (used in server mode)
+    ConnectionRequests<MAX_ACTIVE_SOCKETS> _requests;
     int _activeSockets[MAX_ACTIVE_SOCKETS] = {0};
     uint32_t _activeConnIds[MAX_ACTIVE_SOCKETS] = {0}; // Connection ID of each active socket
     uint32_t _activeLastRxMs[MAX_ACTIVE_SOCKETS] = {0}; // Last time each active socket received data
@@ -161,6 +185,7 @@ private:
     CfgMode _cfgMode = CfgMode::UNINIT;
     char _cfgIP[16] = {0}; // Enough to hold standard dotted IPv4 string
     uint16_t _cfgPort = 0;
+    uint32_t _bindIP = INADDR_ANY;
 };
 
 } // namespace ModbusHAL

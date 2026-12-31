@@ -113,36 +113,11 @@ namespace ModbusCodec {
      * @return true if the slave ID is valid, false otherwise
      */
     inline bool isValidSlaveId(const uint8_t slaveId, const uint8_t fc, const Modbus::MsgType type, bool extendedSlaveId = false) {
-        // All regular slave IDs are valid
-        if (slaveId >= 1 && slaveId <= Modbus::MAX_SLAVE_ID) return true;
-
-        // Extended (TCP Unit IDs): 248-255 are valid too, and 0 in responses (a TCP server answers
-        // Unit ID 0); requests with 0 keep the broadcast rules below
-        if (extendedSlaveId && (slaveId != 0 || type == Modbus::RESPONSE)) return true;
-
-        // For responses, only regular slaves IDs are valid
-        if (type == Modbus::RESPONSE) return false;
-
-        // For requests:
-        switch ((Modbus::FunctionCode)fc) {
-            // READ requests cannot have a broadcast ID
-            case Modbus::READ_COILS:
-            case Modbus::READ_DISCRETE_INPUTS:
-            case Modbus::READ_HOLDING_REGISTERS:
-            case Modbus::READ_INPUT_REGISTERS:
-                return false;
-            // WRITE requests can have a broadcast ID
-            case Modbus::WRITE_COIL:
-            case Modbus::WRITE_REGISTER:
-            case Modbus::WRITE_MULTIPLE_COILS:
-            case Modbus::WRITE_MULTIPLE_REGISTERS:
-                for (auto id : Modbus::BROADCAST_SLAVE_IDS) {
-                    if (slaveId == id) return true;
-                }
-                return false;
-            default:
-                return false;
-        }
+        // Every TCP Unit ID, including zero, is addressed.
+        if (extendedSlaveId || (slaveId >= 1 && slaveId <= Modbus::MAX_SLAVE_ID)) return true;
+        if (type != Modbus::REQUEST || !Modbus::isBroadcastId(slaveId)) return false;
+        return fc == Modbus::WRITE_COIL || fc == Modbus::WRITE_REGISTER ||
+               fc == Modbus::WRITE_MULTIPLE_COILS || fc == Modbus::WRITE_MULTIPLE_REGISTERS;
     }
 
     /* @brief Check if a register address is valid
@@ -199,7 +174,7 @@ namespace ModbusCodec {
 
     /* @brief Check if a frame is valid
      * @param frame The frame to check
-     * @param extendedSlaveId Whether the slave ID is extended (for TCP frames: Unit ID 1...255 accepted, 0 still broadcast)
+     * @param extendedSlaveId Whether the slave ID is extended (for TCP frames: Unit IDs 0...255 accepted)
      * @return true if the frame is valid, false otherwise
      */
     inline Result isValidFrame(const Modbus::Frame& frame, bool extendedSlaveId = false) {
@@ -209,17 +184,17 @@ namespace ModbusCodec {
         // An exception response only carries the function code & the exception code:
         // it may answer a function code we don't support (ILLEGAL_FUNCTION)
         if (frame.type == Modbus::RESPONSE && frame.exceptionCode != Modbus::NULL_EXCEPTION) {
-            if ((uint8_t)frame.fc == 0 || ((uint8_t)frame.fc & 0x80)) return Error(ERR_INVALID_FC);
-            if (!isValidExceptionCode((uint8_t)frame.exceptionCode, frame.type)) return Error(ERR_INVALID_EXCEPTION);
+            if (frame.fc <= 0 || frame.fc >= 0x80) return Error(ERR_INVALID_FC);
+            if (!Modbus::isValid(frame.exceptionCode)) return Error(ERR_INVALID_EXCEPTION);
             if (!isValidSlaveId((uint8_t)frame.slaveId, (uint8_t)frame.fc, frame.type, extendedSlaveId)) {
                 return Error(ERR_INVALID_SLAVEID);
             }
             return Success();
         }
-        if (!isValidFunctionCode((uint8_t)frame.fc)) {
+        if (!Modbus::isValid(frame.fc)) {
             return Error(ERR_INVALID_FC);
         }
-        if (!isValidExceptionCode((uint8_t)frame.exceptionCode, frame.type)) {
+        if (frame.exceptionCode != Modbus::NULL_EXCEPTION) {
             return Error(ERR_INVALID_EXCEPTION);
         }
         if (!isValidSlaveId((uint8_t)frame.slaveId, (uint8_t)frame.fc, frame.type, extendedSlaveId)) {
@@ -231,6 +206,8 @@ namespace ModbusCodec {
         if (!isValidRegisterCount((uint16_t)frame.regCount, (uint8_t)frame.fc, frame.type)) {
                 return Error(ERR_INVALID_REG_COUNT);
         }
+        // The public Frame stores a logical bit, not the wire encoding (FF00/0000).
+        if (frame.fc == Modbus::WRITE_COIL && frame.data[0] > 1) return Error(ERR_INVALID_DATA);
         // isValidRegisterCount() already checks data size
         return Success();
     }
@@ -247,6 +224,8 @@ namespace ModbusCodec {
      * @return true if the decode error calls for an exception, false otherwise (no answer)
      */
     inline bool makeRejectedRequest(Result decodeResult, uint8_t slaveId, uint8_t rawFc, Modbus::Frame& frame) {
+        // A zero base function cannot be represented in an exception response.
+        if ((rawFc & 0x7F) == 0) return false;
         Modbus::ExceptionCode ec;
         switch (decodeResult) {
             case ERR_INVALID_FC:
@@ -282,7 +261,8 @@ class PDU {
     
     /* @brief Set the PDU of a Modbus::Frame from a byte buffer.
      * @note PDU = FC + data only (no CRC, no slave/Unit ID)
-     * @note If an error occurs, the whole frame is cleared.
+     * @note A structurally complete response with an impossible count retains its
+     *       metadata so the interface can match and reject the pending exchange.
      * @param bytes The byte buffer to set the PDU from
      * @param pdu The Modbus::Frame to set the PDU to
      * @param type The message type
@@ -316,6 +296,8 @@ class PDU {
             if (ec == Modbus::NULL_EXCEPTION || !isValidExceptionCode(ec, type)) {
                 return HandleError(pdu, ERR_INVALID_EXCEPTION);
             }
+            pdu.regAddress = 0;
+            pdu.clearData();
             pdu.exceptionCode = (Modbus::ExceptionCode)ec;
             return SUCCESS;
         }
@@ -448,6 +430,8 @@ class PDU {
                 return HandleError(pdu, ERR_INVALID_FC);
         }
 
+        if (type == Modbus::RESPONSE && !isValidRegisterCount(pdu.regCount, pdu.fc, type))
+            return Error(ERR_INVALID_REG_COUNT);
         return Success();
     }
 
@@ -803,15 +787,9 @@ public:
         size_t pduStartIdx = 1; // Start after the slave ID
         size_t pduLen = bytes.size() - 3; // -2 for CRC, -1 for slave ID
         ByteBuffer pduSlice = bytes.slice(pduStartIdx, pduLen);
-        // Try to decode PDU (will clear the frame if error)
-        Result pduResult = PDU::setFromBytes(pduSlice, frame, type);
-        if (pduResult != SUCCESS) return Error(pduResult);
-
-        // If all is ok, set the slave ID and the message type
         frame.slaveId = rawSlaveId;
         frame.type = type;
-
-        return Success();
+        return PDU::setFromBytes(pduSlice, frame, type);
 
     }
 
@@ -919,33 +897,6 @@ public:
         frameWithoutCRC.push_back((crc >> 8) & 0xFF);  // CRC High byte second
     }
 
-    /* @brief Build a minimal Modbus-RTU exception frame (5 bytes) into a ByteBuffer.
-     * @param slaveId  The slave address.
-     * @param fc       The original function code.
-     * @param ec       The exception code (e.g. Modbus::SLAVE_DEVICE_BUSY).
-     * @param bytes    Destination buffer (capacity ≥ EXCEPTION_FRAME_SIZE).
-     * @return true on success, false if capacity is insufficient.
-     */
-    static inline bool buildException(uint8_t slaveId,
-                                      Modbus::FunctionCode fc,
-                                      Modbus::ExceptionCode ec,
-                                      ByteBuffer& bytes)
-    {
-        if (bytes.capacity() < EXCEPTION_FRAME_SIZE) return false;
-
-        bytes.clear();
-        bytes.push_back(slaveId);
-        bytes.push_back(static_cast<uint8_t>(fc) | 0x80); // FC | 0x80
-        bytes.push_back(static_cast<uint8_t>(ec));
-
-        // Append CRC (adds two bytes)
-        appendCRC(bytes);
-
-        return bytes.size() == EXCEPTION_FRAME_SIZE;
-    }
-
-    static constexpr size_t EXCEPTION_FRAME_SIZE = 5;
-    
 }; // class RTU
 
 class TCP {
@@ -963,7 +914,7 @@ public:
 
         // Write the MBAP to a byte buffer at a given offset from the start
         void writeToBytes(ByteBuffer& bytes, size_t offset) {
-            if (bytes.capacity() < offset + MBAP_SIZE) return;
+            if (offset > bytes.capacity() || bytes.capacity() - offset < MBAP_SIZE) return;
             bytes.write_at(offset + 0, (transactionId >> 8));
             bytes.write_at(offset + 1, (transactionId & 0xFF));
             bytes.write_at(offset + 2, (protocolId >> 8));
@@ -1015,15 +966,9 @@ public:
         size_t pduLen = bytes.size() - pduStartOffset; // Full length - MBAP size
         ByteBuffer pduSlice = bytes.slice(pduStartOffset, pduLen);
 
-        // Try to decode PDU (will clear the frame if error)
-        Result pduResult = PDU::setFromBytes(pduSlice, frame, type);
-        if (pduResult != SUCCESS) return Error(pduResult);
-
-        // If all is ok, set the slave ID and the message type
-        frame.type = type;
         frame.slaveId = mbap.unitId;
-
-        return Success();
+        frame.type = type;
+        return PDU::setFromBytes(pduSlice, frame, type);
     }
 
     /* @brief Encode a Modbus frame into a byte buffer.
@@ -1067,7 +1012,7 @@ public:
      * @param fc            Original function code.
      * @param ec            Exception code.
      * @param bytes         Destination buffer (capacity ≥ EXCEPTION_FRAME_SIZE).
-     * @return true on success, false if capacity is insufficient.
+     * @return true on success, false for an invalid function, exception or insufficient capacity.
      */
     static inline bool buildException(uint16_t transactionId,
                                       uint8_t  unitId,
@@ -1075,10 +1020,11 @@ public:
                                       Modbus::ExceptionCode  ec,
                                       ByteBuffer& bytes)
     {
-        if (bytes.capacity() < EXCEPTION_FRAME_SIZE) return false;
+        if (bytes.capacity() < EXCEPTION_FRAME_SIZE || fc <= 0 || fc >= 0x80 ||
+            ec == Modbus::NULL_EXCEPTION || !Modbus::isValid(ec)) return false;
 
         bytes.clear();
-        bytes.resize(EXCEPTION_FRAME_SIZE); // ensure space and size
+        if (!bytes.resize(EXCEPTION_FRAME_SIZE)) return false;
 
         static constexpr uint16_t PROTO_ID = 0;
         static constexpr uint16_t LEN_PDU  = 3; // UnitID + FC + EC

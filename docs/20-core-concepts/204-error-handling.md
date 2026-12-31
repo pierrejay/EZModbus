@@ -1,72 +1,29 @@
 # Error handling
 
-EZModbus provides comprehensive error handling through a structured `Result` enumeration system. Each component in the library has its own dedicated `Result` type, serving as a clear indicator of operation status. Errors are not only detected but also clearly communicated throughout the entire stack (most public methods in EZModbus use this return type).
+Check each call against its own success value. The application and interface classes return `SUCCESS`, UART initialization returns `ESP_OK` and TCP initialization returns `true`. With GCC or Clang, enable `-Werror=unused-result` to catch ignored `[[nodiscard]]` results at build time.
 
-## Unified Result type
+## Client results
 
-The `Result` enumeration follows a consistent pattern across all components, see this example with `Modbus::Client::Result`:
+For `read()` and `write()`, check for `ERR_EXCEPTION` before handling local or transport failures. The optional exception output contains the device or gateway code only for that result. A failed read leaves the destination untouched.
 
-```cpp
-enum Result {
-    SUCCESS,              // Success is always 0
-    NODATA,               // Only for Client (request in progress)
-    ERR_INVALID_FRAME,    // Error codes...
-    ERR_BUSY,
-    ERR_TX_FAILED,
-    ERR_TIMEOUT,
-    ERR_INVALID_RESPONSE,
-    ERR_NOT_INITIALIZED,
-    ERR_INIT_FAILED,
-    ERR_TIMER_FAILURE
-};
-```
+Raw `sendRequest()` and response callbacks deliver a valid exception frame with `SUCCESS`. Inspect `response.exceptionCode` before using its data. A broadcast write has no acknowledgement from a device.
 
-Each component implements its own error code suite. They all include a `toString()` method that converts these numeric codes into human-readable messages:
+| Client result | Meaning |
+| --- | --- |
+| `SUCCESS` | Completed a blocking call, accepted a callback submission, or delivered a valid response to a callback |
+| `ERR_EXCEPTION` | Modbus exception from a device or gateway, helpers only |
+| `ERR_INVALID_FRAME` | Invalid request or missing callback |
+| `ERR_BUSY` | Client occupied, queue full, or blocking call on the interface task |
+| `ERR_TX_FAILED` | Connection or transmission failed |
+| `ERR_WAIT_TIMEOUT` | Blocking caller stopped waiting |
+| `ERR_TIMEOUT` | Interface response deadline expired after TX |
+| `ERR_CONNECTION_LOST` | TCP connection lost after TX |
+| `ERR_INVALID_RESPONSE` | Inconsistent quantity or write echo |
+| `ERR_NOT_INITIALIZED`, `ERR_INIT_FAILED` | Check role and initialization |
 
-```cpp
-static constexpr const char* toString(const Result result) {
-    switch (result) {
-        case SUCCESS:                return "Success";
-        case NODATA:                 return "Waiting for response...";
-        case ERR_INVALID_FRAME:      return "Invalid frame";
-        case ERR_BUSY:               return "Busy";
-        case ERR_TX_FAILED:          return "TX failed";
-        case ERR_TIMEOUT:            return "Timeout";
-        case ERR_INVALID_RESPONSE:   return "Invalid response";
-        case ERR_NOT_INITIALIZED:    return "Client not initialized";
-        case ERR_INIT_FAILED:        return "Init failed";
-        case ERR_TIMER_FAILURE:      return "FreeRTOS timer failure";
-        default:                     return "Unknown result";
-    }
-}
-```
+## Checking a raw response
 
-This approach eliminates ambiguity in error reporting and simplifies debugging by providing immediate clarity on what went wrong.
-
-## Error propagation through layers
-
-EZModbus propagates errors through its layered architecture. When a low-level error occurs (such as in the transport layer), it doesn't get lost or obscured - it propagates up through the stack until it reaches your application code.
-
-For example, if a CRC check fails in the RTU interface, this error is passed to the client, which then returns it to your code. This clear propagation path means you always know exactly where and why an operation failed.
-
-EZModbus offers an `EZMODBUS_DEBUG` option (enabled with compile flags) to catch runtime errors for troubleshooting. Error that are never catched (such as invalid request to the Modbus server which is never polled by user code) also trigger a log trace. Debug traces behave like lightweight "stack trace" that show exactly where an error occurred. For instance, you might see log messages like:
-
-```
-[ModbusCodec.h::isValidFrame:203] Error: Invalid function code
-[ModbusClient.cpp::sendRequest:141] Error: Invalid frame (Invalid fields)
-```
-
-This tells you not only that the frame submitted is invalid, but exactly which function encountered it and why. More detail about error logging capability in the [Logging/debugging](../40-additional-resources/404-logging-debugging.md) section. 
-
-## Simplified error checking
-
-The `Result` system is designed for straightforward error handling:
-
-* All success codes are `0` (`SUCCESS`)
-* For the Client, there's a special `NODATA` code (`1`) indicating an ongoing transaction (i.e. response data not yet received)
-* All other codes represent errors
-
-This simplifies conditional checks in your code:
+`Modbus::Client::PENDING` can mark application state while awaiting a callback. Check the final result before inspecting the response.
 
 ```cpp
 auto result = client.sendRequest(request, response);
@@ -75,7 +32,10 @@ if (result != Modbus::Client::SUCCESS) {
     Serial.printf("Error: %s\n", Modbus::Client::toString(result));
     return;
 }
-// If you reach here, the call to sendRequest has been successful
+if (response.exceptionCode != Modbus::NULL_EXCEPTION) {
+    Serial.println(Modbus::toString(response.exceptionCode));
+    return;
+}
 ```
 
 ## Always check & handle return values!
@@ -88,8 +48,6 @@ if (result != Modbus::Client::SUCCESS) {
     auto clientInitRes = client.begin();
     if (clientInitRes != Modbus::Client::SUCCESS) {
         Serial.printf("Failed to initialize Modbus client: %s\n", Modbus::Client::toString(clientInitRes));
-        while (1) { delay(1000) }; // Halt
+        while (true) delay(1000);
     }
     ```
-
-    This approach significantly simplifies troubleshooting when issues arise without burdening the code with unnecessary complexity or overhead.

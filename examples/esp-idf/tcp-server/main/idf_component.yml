@@ -1,2 +1,2 @@
 dependencies:
-  pierrejay/ezmodbus: "^1.1.2"
+  pierrejay/ezmodbus: "^3.0.0"

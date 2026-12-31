@@ -1,5 +1,19 @@
 # Modbus protocol features
 
+## Slave IDs, Unit IDs and broadcasts
+
+`Frame::slaveId` holds the RTU slave address or the TCP Unit ID. **EZModbus treats a write to ID 0 as a broadcast only on RTU.**
+
+| ID on the wire | RTU Slave ID | TCP Unit ID in EZModbus |
+| --- | --- | --- |
+| 0 | Broadcast writes only (FC05, FC06, FC15, FC16). No reply. | Reads and writes expect a reply. |
+| 1–247 | Individual devices. Reads and writes expect a reply. | Reads and writes expect a reply. |
+| 248–255 | Reserved. The Client rejects these IDs and the Server ignores them. | Reads and writes expect a reply. |
+
+**Direct TCP connection.** The IP address selects the server. The [Modbus TCP/IP guide, p. 23](https://www.modbus.org/file/secure/messagingimplementationguide.pdf#page=23) recommends Unit ID 255 (`0xFF`) and explicitly accepts 0. Neither value requests a broadcast. EZModbus accepts the full range 0–255. A particular device may require a specific ID.
+
+**Through a gateway.** The Unit ID can select a device on a downstream bus. [Modbus over Serial Line, §§2.1–2.2](https://www.modbus.org/file/secure/modbusoverserial.pdf#page=7) reserves address 0 for a write to all devices on that bus. Check the gateway’s routing rules before writing to Unit ID 0. The [EZModbus Bridge](../30-how-to-guides/302-modbus-bridge.md#bridge-configuration) rejects TCP → RTU requests at 0 to prevent an unintended broadcast.
+
 ## Registers type & Function codes support
 
 ### Register types

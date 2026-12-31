@@ -208,6 +208,25 @@ namespace Modbus {
         return role == SLAVE || role == SERVER || role == MASTER || role == CLIENT;
     }
 
+// ===================================================================================
+// REQUEST LIFETIME
+// ===================================================================================
+
+    // Only the matching transaction may end a watch. A disconnected socket's
+    // entry can be reused before the TCP task clears its old transaction.
+    struct RequestStatus {
+        std::atomic<uint32_t> id{0};
+        void revoke(uint32_t expected) { id.compare_exchange_strong(expected, 0); }
+    };
+
+    // A queued operation may depend on an upstream request. Its source owns
+    // the atomic word and must outlive the queue entry. Local work has no source.
+    struct RequestToken {
+        const RequestStatus* source = nullptr;
+        uint32_t id = 0;
+
+        bool valid() const { return !source || (id != 0 && source->id.load() == id); }
+    };
 
 // ===================================================================================
 // HELPER FUNCTIONS

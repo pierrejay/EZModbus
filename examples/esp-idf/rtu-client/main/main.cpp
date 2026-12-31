@@ -183,11 +183,11 @@ static void readTemperature_Simple(ModbusClient& client)
                               RegAddr::REG_CURRENT_TEMPERATURE, 1, &tempRaw, &excep);
 
     // Check outcome
-    if (result != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Communication error: %s", ModbusClient::toString(result));
-        return;
-    } else if (excep) {
+    if (result == ModbusClient::ERR_EXCEPTION) {
         ESP_LOGE(TAG_TASK, "Modbus exception: %s", Modbus::toString(excep));
+        return;
+    } else if (result != ModbusClient::SUCCESS) {
+        ESP_LOGE(TAG_TASK, "Communication error: %s", ModbusClient::toString(result));
         return;
     } else {
         float temp = tempRaw / 10.0f;
@@ -213,13 +213,12 @@ static void readSetpoints_Sync(ModbusClient& client)
     };
 
     // Send request and wait for response
-    // (tracker not provided -> waits until response received or timeout)
     ModbusFrame response;
     auto result = client.sendRequest(request, response);
 
     // Check if the request was successful
     if (result != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Failed to start setpoint read: %s", ModbusClient::toString(result));
+        ESP_LOGE(TAG_TASK, "Failed to read setpoints: %s", ModbusClient::toString(result));
         return;
     }
 
@@ -261,40 +260,24 @@ static void readAlarms_Async(ModbusClient& client)
         .data       = {}
     };
 
-    // Create frame for response and status tracker
-    ModbusFrame response;
-    ModbusClient::Result tracker;
-
-    // Send request asynchronously
-    // (tracker provided -> returns immediately after transfer started)
-    auto result = client.sendRequest(request, response, &tracker);
-
+    // Copy or consume the reply before returning from the interface task.
+    // For production, move console output to an application task.
+    auto result = client.sendRequest(request, [](ModbusClient::Result status,
+                                                 const Modbus::Frame* response, void*) {
+        if (!response) {
+            ESP_LOGE(TAG_TASK, "Alarm read failed (%s)", ModbusClient::toString(status));
+            return;
+        }
+        if (response->exceptionCode != Modbus::NULL_EXCEPTION) {
+            ESP_LOGE(TAG_TASK, "Modbus exception (%s)", Modbus::toString(response->exceptionCode));
+            return;
+        }
+        unsigned active = 0;
+        for (size_t i = 0; i < response->regCount; ++i) active += response->getCoil(i);
+        ESP_LOGI(TAG_TASK, "Active alarms %u", active);
+    });
     if (result != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Failed to start alarm read: %s", ModbusClient::toString(result));
-        return;
-    }
-
-    ESP_LOGI(TAG_TASK, "Alarm read request sent. Waiting for completion...");
-
-    // Wait for the request to complete
-    // (usually this is done in another task/function)
-    while (tracker == ModbusClient::NODATA) {
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
-
-    // Check if the request was successful
-    if (tracker != ModbusClient::SUCCESS) {
-        ESP_LOGE(TAG_TASK, "Failed to start alarm read: %s", ModbusClient::toString(tracker));
-        return;
-    } else if (response.exceptionCode != Modbus::NULL_EXCEPTION) {
-        ESP_LOGE(TAG_TASK, "Modbus exception reading alarms: %s", Modbus::toString(response.exceptionCode));
-        return;
-    }
-
-    // Print all alarm states
-    ESP_LOGI(TAG_TASK, "Alarm read complete!");
-    for (size_t i = 0; i < response.regCount; ++i) {
-        ESP_LOGI(TAG_TASK, "Alarm %d: %s", (int)i, response.getCoil(i) ? "ACTIVE" : "inactive");
+        ESP_LOGE(TAG_TASK, "Alarm request refused (%s)", ModbusClient::toString(result));
     }
 }
 
@@ -304,10 +287,6 @@ static void readAlarms_Async(ModbusClient& client)
 static void writeSetpoints_Callback(ModbusClient& client)
 {
     ESP_LOGI(TAG_TASK, "Writing temperature and humidity setpoints (callback mode)...");
-
-    // Two variables that we want to update from the callback
-    static volatile uint32_t totalUpdates = 0;
-    static volatile uint32_t lastUpdateTime = 0;
 
     // Build frame to write both setpoints (22.5 °C & 45 % RH)
     ModbusFrame request = {
@@ -319,36 +298,23 @@ static void writeSetpoints_Callback(ModbusClient& client)
         .data       = Modbus::packRegisters({225, 450})
     };
 
-    // Keep the callback context alive after this function returns.
-    struct CbCtx {
-        volatile uint32_t& nb = totalUpdates;
-        volatile uint32_t& time = lastUpdateTime;
-    };
-    static CbCtx ctx;
-
-    // Static, non-capturing lambda -> decays to a function pointer
-    static auto cb = [](ModbusClient::Result res, const Modbus::Frame* resp, void* ctx) {
-        auto* c = static_cast<CbCtx*>(ctx);
-
-        if (res == ModbusClient::SUCCESS && resp && resp->exceptionCode == Modbus::NULL_EXCEPTION) {
-            ESP_LOGI(TAG_TASK, "Callback: write SUCCESS!");
-        } else {
-            ESP_LOGE(TAG_TASK, "Callback: write FAILED (%s)", ModbusClient::toString(res));
-        }
-
-        if (c) {
-            c->nb = c->nb + 1;
-            c->time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    // A valid reply can still be a Modbus exception.
+    auto cb = [](ModbusClient::Result res, const Modbus::Frame* reply, void*) {
+        if (res != ModbusClient::SUCCESS) {
+            ESP_LOGE(TAG_TASK, "Write failed (%s)", ModbusClient::toString(res));
+        } else if (reply && reply->exceptionCode != Modbus::NULL_EXCEPTION) {
+            ESP_LOGE(TAG_TASK, "Write refused (%s)", Modbus::toString(reply->exceptionCode));
+        } else if (reply) {
+            ESP_LOGI(TAG_TASK, "Setpoints updated");
         }
     };
 
-    // Launch request (returns immediately)
-    auto result = client.sendRequest(request, cb, &ctx);
+    auto result = client.sendRequest(request, cb);
     if (result != ModbusClient::SUCCESS) {
         ESP_LOGE(TAG_TASK, "Failed to queue write request: %s", ModbusClient::toString(result));
         return;
     }
 
     // Fire & forget: no need to wait for the request to complete!
-    // The callback will handle everything in the background
+    // The callback can run before sendRequest returns.
 }

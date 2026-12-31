@@ -1264,15 +1264,15 @@ void test_conversion_regcount_auto_increment() {
     TEST_ASSERT_EQUAL_MESSAGE(0, frame.regCount, "Initial regCount should be 0");
     
     // Set float at index 2 - should update regCount to 4
-    frame.setFloat(123.45f, 2, ByteOrder::ABCD);
+    TEST_ASSERT_NOT_EQUAL(0, frame.setFloat(123.45f, 2, ByteOrder::ABCD));
     TEST_ASSERT_EQUAL_MESSAGE(4, frame.regCount, "regCount should be 4 after setFloat at index 2");
     
     // Set uint16 at index 5 - should update regCount to 6
-    frame.setUint16(0x1234, 5, ByteOrder::AB);
+    TEST_ASSERT_NOT_EQUAL(0, frame.setUint16(0x1234, 5, ByteOrder::AB));
     TEST_ASSERT_EQUAL_MESSAGE(6, frame.regCount, "regCount should be 6 after setUint16 at index 5");
     
     // Set uint32 at index 0 - should not change regCount (still 6)
-    frame.setUint32(0x12345678, 0, ByteOrder::ABCD);
+    TEST_ASSERT_NOT_EQUAL(0, frame.setUint32(0x12345678, 0, ByteOrder::ABCD));
     TEST_ASSERT_EQUAL_MESSAGE(6, frame.regCount, "regCount should remain 6 when setting at lower index");
 }
 
@@ -1295,7 +1295,7 @@ void test_conversion_boundary_conditions() {
     
     // Test reading beyond regCount
     frame.clearData();
-    frame.setUint32(0x12345678, 0);  // Sets regCount to 2
+    TEST_ASSERT_NOT_EQUAL(0, frame.setUint32(0x12345678, 0));  // Sets regCount to 2
     
     uint32_t result;
     // Should fail - trying to read beyond regCount
@@ -1541,7 +1541,7 @@ void test_conversion_mixed_with_raw_api() {
     
     // Set raw registers first
     std::vector<uint16_t> rawData = {0x1234, 0x5678, 0xABCD, 0xEF01};
-    frame.setRegisters(rawData);
+    TEST_ASSERT_TRUE(frame.setRegisters(rawData));
     
     // Read with conversion API
     uint32_t value;
@@ -2040,6 +2040,99 @@ void test_bounds_checks_dont_wrap() {
     TEST_ASSERT_EQUAL(5, G.regCount);
 }
 
+void test_empty_buffer_copies() {
+    using namespace Modbus;
+    const auto empty = packRegisters(std::vector<uint16_t>{});
+    for (auto word : empty) TEST_ASSERT_EQUAL(0, word);
+
+    ByteBuffer emptyView(static_cast<uint8_t*>(nullptr), 0);
+    TEST_ASSERT_TRUE(emptyView.empty());
+    uint8_t bytes[2];
+    ByteBuffer buf(bytes, sizeof(bytes));
+    bytes[0] = 42;
+    TEST_ASSERT_TRUE(buf.push_back(nullptr, 0));
+    TEST_ASSERT_TRUE(buf.write_at(0, nullptr, 0));
+    TEST_ASSERT_FALSE(buf.push_back(nullptr, 1));
+    TEST_ASSERT_FALSE(buf.write_at(0, nullptr, 1));
+    TEST_ASSERT_TRUE(buf.empty());
+    TEST_ASSERT_EQUAL(42, bytes[0]);
+}
+
+void test_frame_packs_in_place() {
+    using namespace Modbus;
+    Frame f;
+    f.data.fill(0xffff);
+    f.data[1] = 123;
+    f.data[2] = 456;
+    TEST_ASSERT_TRUE(f.setRegisters(f.data.data() + 1, 2));
+    TEST_ASSERT_EQUAL(2, f.regCount);
+    TEST_ASSERT_EQUAL(123, f.data[0]);
+    TEST_ASSERT_EQUAL(456, f.data[1]);
+    TEST_ASSERT_EQUAL(0, f.data[2] | f.data.back());
+    TEST_ASSERT_TRUE(f.setRegisters(f.data.data(), 2, 1));
+    TEST_ASSERT_EQUAL(123, f.data[1]);
+    TEST_ASSERT_EQUAL(456, f.data[2]);
+
+    f.data.fill(0xffff);
+    f.data[0] = 0;
+    f.data[16] = 0;
+    TEST_ASSERT_TRUE(f.setCoils(f.data.data(), 18));
+    TEST_ASSERT_EQUAL(18, f.regCount);
+    TEST_ASSERT_EQUAL_HEX16(0xfffe, f.data[0]);
+    TEST_ASSERT_EQUAL_HEX16(2, f.data[1]);
+    TEST_ASSERT_EQUAL(0, f.data[2] | f.data.back());
+    const bool flags[] = {true, false, true};
+    TEST_ASSERT_TRUE(f.setCoils(flags, 3));
+    TEST_ASSERT_TRUE(f.data == packCoils({1, 0, 1}));
+    TEST_ASSERT_TRUE(f.setRegisters({}));
+    TEST_ASSERT_EQUAL(0, f.regCount);
+    TEST_ASSERT_EQUAL(0, f.data[0]);
+}
+
+void test_frame_coil_inputs_and_reuse() {
+    using namespace Modbus;
+    Frame f;
+    TEST_ASSERT_TRUE(f.setCoils({1, 0, 1}));
+    TEST_ASSERT_EQUAL(3, f.regCount);
+    TEST_ASSERT_EQUAL_HEX16(5, f.data[0]);
+    TEST_ASSERT_TRUE(f.data == packCoils({true, false, true}));
+    TEST_ASSERT_TRUE(f.setCoils({1}));
+    TEST_ASSERT_EQUAL(1, f.regCount);
+    TEST_ASSERT_EQUAL_HEX16(1, f.data[0]);
+
+    std::vector<uint16_t> bits(19, 0xffff);
+    TEST_ASSERT_TRUE(f.setCoils(bits));
+    TEST_ASSERT_TRUE(f.data == packCoils(bits.data(), bits.size()));
+    TEST_ASSERT_EQUAL_HEX16(7, f.data[1]);
+    const bool patch[] = {false, true, false};
+    TEST_ASSERT_TRUE(f.setCoils(patch, 3, 15));
+    TEST_ASSERT_EQUAL_HEX16(0x7fff, f.data[0]);
+    TEST_ASSERT_EQUAL_HEX16(5, f.data[1]);
+    TEST_ASSERT_TRUE(f.setCoils(std::vector<bool>{true, false}, 15));
+    TEST_ASSERT_EQUAL_HEX16(0xffff, f.data[0]);
+    TEST_ASSERT_EQUAL_HEX16(4, f.data[1]);
+    const auto saved = f.data;
+    TEST_ASSERT_FALSE(f.setCoils(patch, 0));
+    TEST_ASSERT_FALSE(f.setCoils(static_cast<const bool*>(nullptr), 1));
+    TEST_ASSERT_FALSE(f.setCoils(patch, 3, FRAME_DATASIZE * 16 - 2));
+    TEST_ASSERT_FALSE(f.setCoils(std::vector<bool>(FRAME_DATASIZE * 16 + 1, true)));
+    TEST_ASSERT_EQUAL(19, f.regCount);
+    TEST_ASSERT_TRUE(f.data == saved);
+    TEST_ASSERT_TRUE(f.setCoils({}));
+    TEST_ASSERT_EQUAL(0, f.regCount);
+    TEST_ASSERT_TRUE(f.data == packCoils({}));
+    TEST_ASSERT_EQUAL_HEX16(0, f.data[0] | f.data[1]);
+
+    uint16_t regs[] = {12, 34};
+    TEST_ASSERT_TRUE(f.setRegisters(regs, 2));
+    TEST_ASSERT_FALSE(f.setRegisters(regs, 0));
+    TEST_ASSERT_EQUAL(2, f.regCount);
+    TEST_ASSERT_EQUAL(34, f.data[1]);
+    TEST_ASSERT_TRUE(f.setRegisters(std::vector<uint16_t>{}));
+    TEST_ASSERT_EQUAL(0, f.regCount);
+    TEST_ASSERT_EQUAL_HEX16(0, f.data[0] | f.data[1]);
+}
+
 // Regression: isValid(FunctionCode) checked a range, and accepted 0x00 & 0x07 to 0x0E, which aren't
 // supported: a frame carrying one passed the function code check (wrong error reported)
 void test_function_code_validity() {
@@ -2060,6 +2153,58 @@ void test_function_code_validity() {
     TEST_ASSERT_EQUAL_MESSAGE(ModbusCodec::ERR_INVALID_FC, ModbusCodec::isValidFrame(F), "FC 0x07 not reported as invalid");
 }
 
+void test_codec_rejects_impossible_response_counts() {
+    using namespace Modbus;
+    using namespace ModbusCodec;
+    for (uint8_t fc : {3, 4, 15, 16}) {
+        for (bool tcp : {false, true}) {
+            uint8_t raw[12];
+            ByteBuffer bytes(raw, sizeof(raw));
+            if (tcp) {
+                const uint8_t header[] = {0, 9, 0, 0, 0, uint8_t(fc < 5 ? 3 : 6)};
+                bytes.push_back(header, sizeof(header));
+            }
+            bytes.push_back(1);
+            bytes.push_back(fc);
+            bytes.resize(bytes.size() + (fc < 5 ? 1 : 4));
+            if (!tcp) RTU::appendCRC(bytes);
+            Frame frame;
+            const auto result = tcp ? TCP::decode(bytes, frame, RESPONSE) : RTU::decode(bytes, frame, RESPONSE);
+            TEST_ASSERT_EQUAL(ERR_INVALID_REG_COUNT, result);
+            TEST_ASSERT_EQUAL(RESPONSE, frame.type);
+            TEST_ASSERT_EQUAL(1, frame.slaveId);
+            TEST_ASSERT_EQUAL(fc, frame.fc);
+            TEST_ASSERT_EQUAL(0, frame.regCount);
+        }
+    }
+}
+
+void test_tcp_exception_and_header_buffers() {
+    using namespace Modbus;
+    using namespace ModbusCodec;
+    const uint8_t original[] = {0, 9, 0, 0, 0, 3, 1, 0x83, 2};
+    ByteBuffer input(original, sizeof(original));
+    Frame frame;
+    frame.regAddress = 123;
+    frame.regCount = 7;
+    frame.data[0] = 42;
+    TEST_ASSERT_EQUAL(SUCCESS, TCP::decode(input, frame, RESPONSE));
+    TEST_ASSERT_EQUAL(ILLEGAL_DATA_ADDRESS, frame.exceptionCode);
+    TEST_ASSERT_EQUAL(0, frame.regAddress);
+    TEST_ASSERT_EQUAL(0, frame.regCount);
+    TEST_ASSERT_EQUAL(0, frame.data[0]);
+    TEST_ASSERT_FALSE(TCP::buildException(5, 1, READ_COILS, ILLEGAL_DATA_ADDRESS, input));
+
+    uint8_t raw[9];
+    ByteBuffer output(raw, sizeof(raw));
+    TCP::MBAP header{0x1234, 0, 6, 1};
+    header.writeToBytes(output, SIZE_MAX);
+    TEST_ASSERT_EQUAL(0, output.size());
+    header.writeToBytes(output, 2);
+    TEST_ASSERT_EQUAL(9, output.size());
+    TEST_ASSERT_EQUAL(0x12, output[2]);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_function_code_validity);
@@ -2070,6 +2215,8 @@ int main(void) {
     RUN_TEST(test_codec_read_coils_bytecount_overflow);
     RUN_TEST(test_codec_write_multiple_regcount_validation);
     RUN_TEST(test_codec_exception_edge_cases);
+    RUN_TEST(test_codec_rejects_impossible_response_counts);
+    RUN_TEST(test_tcp_exception_and_header_buffers);
     RUN_TEST(test_frame_getters_large_dstlen);
     RUN_TEST(test_conversion_float_operations);
     RUN_TEST(test_conversion_uint32_operations);
@@ -2088,6 +2235,9 @@ int main(void) {
     RUN_TEST(test_conversion_mixed_with_raw_api);
     RUN_TEST(test_codec_pdu_encoder_bounds_reg_count);
     RUN_TEST(test_bytebuffer_read_only_not_writable);
+    RUN_TEST(test_empty_buffer_copies);
+    RUN_TEST(test_frame_packs_in_place);
+    RUN_TEST(test_frame_coil_inputs_and_reuse);
     RUN_TEST(test_bounds_checks_dont_wrap); // Last: crashed before the fix
     UNITY_END();
 }

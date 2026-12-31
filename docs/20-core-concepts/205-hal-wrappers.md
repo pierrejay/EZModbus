@@ -37,42 +37,15 @@ This separation ensures you maintain control over hardware while benefiting from
 * Compatible with both Arduino `HardwareSerial` objects and native ESP-IDF
 * Automatic 3.5T silence detection and DE/RE timing with built-in ESP UART API
 
-### **Usage pattern**
+Use one UART HAL per physical port and one RTU interface per HAL. Share that interface between Clients. A second owner fails before changing the port or flushing the queue. Destroy the RTU interface before calling `end()`. While it is attached, `end()` returns `ESP_ERR_INVALID_STATE` and leaves the driver running. An already stopped port returns `ESP_OK`.
 
-The UART driver allows initialization with a `Config` struct to keep your code tidy. There are two versions of this struct :
+### UART configuration
 
-* `IDFConfig`: always available, aliased to `Config` for ESP-IDF builds
-* `ArduinoConfig`: available only on Arduino, aliased to `Config` on Arduino builds
+`ModbusHAL::UART::Config` selects `ArduinoConfig` in Arduino builds and `IDFConfig` in ESP-IDF builds. You can also use `IDFConfig` explicitly with Arduino.
 
-Arduino builds can still use the IDF-style config struct, but they need to explicitly declare it as an `IDFConfig` .
-
-#### Legacy usage: UART/RS485 - Traditional approach (Arduino style)
-
-This example is here just to illustrate how Serial UART initialization is generally done in Arduino projects. The following sections show how it's done with EZModbus.
+#### Arduino
 
 ```cpp
-// Serial parameters
-uint32_t RS485_BAUD_RATE = 9600;
-uint32_t RS485_CONFIG = SERIAL_8N1;
-uint8_t RS485_RX_PIN = 16;
-uint8_t RS485_TX_PIN = 17;
-uint8_t RS485_DE_PIN = 2;
-
-// Serial configuration
-Serial2.begin(RS485_BAUD_RATE, RS485_CONFIG, RS485_RX_PIN, RS485_TX_PIN);
-
-// Additional RE/DE pin configuration
-pinMode(RS485_DE_PIN, OUTPUT);
-```
-
-#### UART/RS485 - EZModbus approach (Arduino API)
-
-```cpp
-// Raw constructor
-ModbusHAL::UART UART(HardwareSerial& serial, uint32_t baudRate, uint32_t config, 
-                     int rxPin, int txPin, int dePin);
-
-// Recommended: use UART configuration structure
 ModbusHAL::UART::Config uartConfig = {
     .serial = Serial1,        // SerialX instance
     .baud = 9600,             // Baud rate (bps)
@@ -83,17 +56,12 @@ ModbusHAL::UART::Config uartConfig = {
 };
 
 ModbusHAL::UART uart(uartConfig); // Create UART instance
-uart.begin(); // Handles all UART and RS-485 configuration (returns an esp_err_t)
+if (uart.begin() != ESP_OK) return;
 ```
 
-#### UART/RS485 - EZModbus approach (ESP-IDF API)
+#### ESP-IDF
 
 ```cpp
-// Raw constructor
-ModbusHAL::UART UART(uart_port_t uartNum, uint32_t baudRate, uint32_t config, 
-                     int rxPin, int txPin, int dePin);
-
-// Recommended: use UART configuration structure
 ModbusHAL::UART::Config uartConfig = {
     .uartNum = UART_NUM_2,                  // UART port num
     .baud = 9600,                           // Baud rate (bps)
@@ -104,7 +72,7 @@ ModbusHAL::UART::Config uartConfig = {
 };
 
 ModbusHAL::UART uart(uartConfig); // Create UART instance
-uart.begin(); // Handles all UART and RS-485 configuration (returns an esp_err_t)
+if (uart.begin() != ESP_OK) return;
 ```
 
 !!! warning "LP-UART limitations (ESP32-C6 / C5 / P4)"
@@ -127,9 +95,11 @@ uart.begin(); // Handles all UART and RS-485 configuration (returns an esp_err_t
       long or timing-critical external bus, set `EZMODBUS_HAL_UART_LP_SCLK=LP_UART_SCLK_XTAL_D2`
       to derive the LP-UART clock from the crystal (more accurate, but unavailable in deep sleep).
 
-The HAL RTU object is then passed to the Modbus interface:
+After `begin()` succeeds, calling `setRS485Mode(true)` without a configured DE/RTS pin returns `ESP_ERR_INVALID_ARG` and leaves the mode unchanged.
 
-```
+Pass the UART HAL object to the RTU interface.
+
+```cpp
 ModbusInterface::RTU rtu(uart, Modbus::CLIENT);
 ```
 
@@ -138,31 +108,40 @@ ModbusInterface::RTU rtu(uart, Modbus::CLIENT);
     * The interface destructor waits for its task to finish, e.g. a frame being transmitted (up to ~300 ms at 9600 baud).
     * Never destroy the interface from a Modbus callback: the callback runs in the task it is waiting for.
 
+The Arduino constructor takes `SERIAL_*` constants. The ESP-IDF constructor and `setConfig()` on both frameworks take `ModbusHAL::UART::CONFIG_*` constants. An unknown format or a baud rate outside 300–5000000 makes `begin()` return `ESP_ERR_INVALID_ARG`. The hardware may impose tighter limits.
+
 #### Runtime reconfiguration
 
-The UART driver supports live reconfiguration of serial parameters (baud rate, data bits, parity, stop bits) at any time - both before and after `begin()`. Start with a sensible default (e.g. `9600 8N1`) and call the setters when you need to change:
+Set the baud rate and line format before `begin()` or between transactions on a running link. You can change the entire format or individual fields.
 
 ```cpp
 // Change everything at once using a CONFIG_xxx constant
-uart.setConfig(ModbusHAL::UART::CONFIG_8E1);
+if (uart.setConfig(ModbusHAL::UART::CONFIG_8E1) != ESP_OK) return;
 
 // Or change individual parameters
-uart.setBaudrate(19200);
-uart.setParity(UART_PARITY_EVEN);
-uart.setStopBits(UART_STOP_BITS_2);
-uart.setDataBits(UART_DATA_7_BITS);
+if (uart.setBaudrate(19200) != ESP_OK) return;
+if (uart.setParity(UART_PARITY_EVEN) != ESP_OK) return;
+if (uart.setStopBits(UART_STOP_BITS_2) != ESP_OK) return;
+if (uart.setDataBits(UART_DATA_7_BITS) != ESP_OK) return;
 
 // Or build a custom config from individual values
-uart.setConfig(ModbusHAL::UART::makeConfig(UART_DATA_8_BITS, UART_PARITY_ODD, UART_STOP_BITS_1));
+if (uart.setConfig(ModbusHAL::UART::makeConfig(UART_DATA_8_BITS, UART_PARITY_ODD, UART_STOP_BITS_1)) != ESP_OK) return;
 ```
 
-If the driver is already running, changes are applied immediately via `uart_param_config()` without requiring a restart. If called before `begin()`, the values are stored and applied at startup. A setting refused by the running driver (e.g. an unachievable baud rate) returns an error and leaves the previous one in place.
+Before `begin()`, setters update the startup configuration. On a running port they wait for TX to drain and apply individual UART settings. Check the returned `esp_err_t` after every call. A TX timeout leaves the settings unchanged. If a driver operation fails, the HAL attempts to restore the previous line settings. An `ESP_ERR_INVALID_STATE` during reconfiguration requires reinitializing the link before resuming.
+
+ESP-IDF buffers outgoing bytes in a 512-byte TX ring. The UART interrupt can refill the hardware FIFO even when another task runs. Before reporting success, the HAL checks that the ring has drained and the hardware has finished transmitting. This keeps the RTU silence interval and software DE release tied to the end of transmission.
+
+The RTU interface tracks the baud rate automatically. Up to 19200 baud it uses 3.5 character times at 11 bits per character, rounded up to microseconds. Above that it uses 1750 µs. A manual `setSilenceTimeMs()` override survives baud changes. Use `setSilenceTimeBaud()` to restore automatic timing. The RX threshold is expressed in symbols of the configured format and limited by hardware. If the requested gap exceeds that limit, RTU waits for the remaining silence before transmitting.
+
+When using the UART directly, `setTimeoutThreshold()` requests a number of RX symbols. The HAL caps it for each line format. For example, on ESP32-S3 and ESP32-C6, a request for 100 symbols in 8N1 becomes 93 in 8E1 and returns to 100 in 8N1.
 
 !!! warning
-    Reconfiguring the UART while a frame is in transit will corrupt it - `uart_param_config()` resets the hardware FIFOs internally. In practice this is harmless: the corrupted frame will fail its CRC check and be silently discarded, just like any other bus glitch. However, if both sides of the bus need to change config (e.g. switching from 9600 8N1 to 19200 8E1), make sure to reconfigure **all** peers before sending the next request, otherwise the mismatch will cause repeated CRC failures.
+    Pause traffic on all peers before changing line settings or RTU silence. Each setter locks independently. A Client wait timeout can leave a transaction running on the bus.
 
-!!! tip
-    On a slave device, do not apply the new serial settings directly inside the Modbus write handler. If you do, the response to the write command will already be sent with the new config while the client is still listening with the old one, so it will never receive the acknowledgement. Instead, set a flag in the handler and apply the change asynchronously after a short delay (e.g. in your main loop), giving the response time to be fully transmitted first.
+**Changing the baud rate through a Server register**
+
+Store the requested rate in the write handler and let the Server acknowledge at the old rate. The simplest policy is to apply the stored rate on the next coordinated restart. For a live change, arrange a quiet interval with the master after it receives the acknowledgement. Calling `waitTxComplete()` inside the handler cannot confirm that reply. The Server builds it only after the handler returns.
 
 Getters are also available:
 
@@ -182,49 +161,35 @@ Since `getConfig()` and `getBaudrate()` return plain integers, they can be saved
 * Automatic connection management and reconnection logic
 * Support for both client and server modes
 
-### Usage pattern
+### TCP setup on Arduino and ESP-IDF
 
-#### Legacy usage: TCP - Traditional approach (Arduino style)
-
-```cpp
-// Parameters
-uint16_t TCP_SERVER_PORT = 502;                         // Local server port
-IPAddress TCP_CLIENT_IP = IPAddress(192, 168, 1, 100);  // Remote server IP address
-uint16_t TCP_CLIENT_PORT = 502;                         // Remote server port
-
-// TCP server
-EthernetServer tcpServer(TCP_SERVER_PORT);
-tcpServer.begin();
-
-// TCP client
-EthernetClient tcpClient;
-tcpClient.connect(TCP_CLIENT_IP, TCP_CLIENT_PORT);
-```
-
-#### TCP - EZModbus approach (Arduino & ESP-IDF, same API)
+Start the network first. Choose the role that matches your application.
 
 ```cpp
-// Parameters
-uint16_t TCP_SERVER_PORT = 502;               // Local server port
-const char* TCP_CLIENT_IP = "192.168.1.100";  // Remote server IP address
-uint16_t TCP_CLIENT_PORT = 502;               // Remote server port
+// Listen for requests
+ModbusHAL::TCP listener(502);
+ModbusInterface::TCP serverPort(listener, Modbus::SERVER);
 
-// TCP server
-ModbusHAL::TCP tcpServer(TCP_SERVER_PORT);
-tcpServer.begin(); // Handles all TCP configuration
-
-// TCP client
-ModbusHAL::TCP tcpClient(TCP_CLIENT_IP, TCP_CLIENT_PORT);
-tcpClient.begin(); // Handles all TCP configuration & connection to remote server (returns a bool)
+bool startListener() {
+    return listener.begin() && serverPort.begin() == ModbusInterface::IInterface::SUCCESS;
+}
 ```
-
-The HAL TCP objects are then passed to Modbus interfaces:
 
 ```cpp
-ModbusInterface::TCP tcp(tcpServer, Modbus::SERVER);
-// or
-ModbusInterface::TCP tcp(tcpClient, Modbus::CLIENT);
+// Connect to a device
+ModbusHAL::TCP peer("192.168.1.10", 502);
+ModbusInterface::TCP clientPort(peer, Modbus::CLIENT);
+
+bool startClientPort() {
+    return peer.begin() && clientPort.begin() == ModbusInterface::IInterface::SUCCESS;
+}
 ```
+
+After `stop()`, `begin()` reuses the address and port of the last successful `beginServer()` call. A failed start leaves those settings intact.
+
+For a TCP client, use a nonzero port and four decimal IPv4 octets without leading zeros. For example, enter `192.168.1.10`. The HAL rejects `192.168.001.010` because lwIP can interpret `010` as octal 8. Short forms, hexadecimal, hostnames and `0.0.0.0` also fail.
+
+Startup attempts a connection for up to five seconds. A valid configuration can start even when the peer is offline. Check `isClientConnected()` for connection status. The next request can trigger a reconnect.
 
 !!! note
     * The HAL must outlive the interface using it: destroy the interface first, then stop or destroy the HAL.

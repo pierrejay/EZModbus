@@ -2,7 +2,7 @@
 
 This quick start guide presents the basic usage of EZModbus for `Client`, `Server` & `Bridge` applications, with the Arduino API.
 
-ESP-IDF only differs in not including `Arduino.h` & using the IDF-style struct for UART configuration (see [Core concepts > HAL wrappers](../20-core-concepts/205-hal-wrappers.md#uartrs485-ezmodbus-approach-esp-idf-api) for more information)
+For ESP-IDF, use the [IDF UART configuration](../20-core-concepts/205-hal-wrappers.md#esp-idf) and the ESP-IDF examples.
 
 ## Modbus Client
 
@@ -35,8 +35,10 @@ void setup() {
   Serial.begin(115200);  // Debug serial
 
   // Initialize UART + Modbus Client
-  uart.begin();
-  client.begin();
+  if (uart.begin() != ESP_OK || client.begin() != Modbus::Client::SUCCESS) {
+    Serial.println("Client startup failed");
+    while (true) delay(1000);
+  }
 
   Serial.println("✅ Modbus RTU client ready");
 }
@@ -48,10 +50,10 @@ void loop() {
   // Read one holding register synchronously (waits until response or timeout)
   auto result = client.read(SLAVE_ID, Modbus::HOLDING_REGISTER, REG_ADDRESS, 1, &value, &excep);
 
-  if (result != Modbus::Client::SUCCESS) {
-    Serial.println("Communication error (timeout, transmission failed, etc.)");
-  } else if (excep) {
+  if (result == Modbus::Client::ERR_EXCEPTION) {
     Serial.printf("Modbus exception: %s\n", Modbus::toString(excep));
+  } else if (result != Modbus::Client::SUCCESS) {
+    Serial.println(Modbus::Client::toString(result));
   } else {
     Serial.printf("Register %d value: %d\n", REG_ADDRESS, value);
   }
@@ -64,7 +66,7 @@ That's it! Your ESP32 now reads a register every second.
 
 ## Modbus Server
 
-Here's how to implement a basic Modbus slave/server that exposes a few registers (Words). Here, we use a static Word store & basic pointer access to user variables. More advanced examples using custom callbacks are provided in the [How-To Guides > Modbus Server (Slave)](../30-how-to-guides/301-modbus-server-slave.md#handler-functions) section of this guide.
+Expose a writable coil and two read-only sensors. The table stays fixed while the application updates the values. See [handler functions](../30-how-to-guides/301-modbus-server-slave.md#handler-functions) for validation and multi-register values.
 
 ```cpp
 #include <Arduino.h>
@@ -83,35 +85,25 @@ ModbusHAL::UART::Config uartConfig = {
     .dePin = 5
 };
 
-// Store to hold Modbus register map
-Modbus::StaticWordStore<10> store;
-
-// Create the RTU interface and server
-ModbusHAL::UART      uart(uartConfig);
+ModbusHAL::UART uart(uartConfig);
 ModbusInterface::RTU rtu(uart, Modbus::SERVER);
-Modbus::Server       server(rtu, store, SERVER_SLAVEID);
 
-// Variables that will be exposed as Modbus registers
-volatile uint16_t temperature = 230;  // 23.0°C (stored as fixed-point)
-volatile uint16_t humidity = 450;     // 45.0% (stored as fixed-point)
-volatile uint16_t fanState = 0;       // 0=off, 1=on
+std::atomic<bool> fanState{false};
+std::atomic<uint16_t> temperature{230}, humidity{450};
+static constexpr Modbus::Word words[] = {
+    {Modbus::COIL, 1, fanState},
+    {Modbus::INPUT_REGISTER, 100, temperature},
+    {Modbus::INPUT_REGISTER, 101, humidity},
+};
+static_assert(Modbus::isValidWordTable(words));
+Modbus::Server server(rtu, words, SERVER_SLAVEID);
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("Starting Modbus Server...");
-  
-  // Register our variables as Modbus Words
-  server.addWords({
-    {Modbus::INPUT_REGISTER, 100, 1, &temperature},
-    {Modbus::INPUT_REGISTER, 101, 1, &humidity},
-    {Modbus::COIL,           1,   1, &fanState}
-  });
-  
-  // Initialize UART + Modbus Server
-  uart.begin();
-  server.begin();
-  
-  Serial.println("Modbus server initialized!");
+  if (uart.begin() != ESP_OK || server.begin() != Modbus::Server::SUCCESS) {
+    Serial.println("Server startup failed");
+    while (true) delay(1000);
+  }
 }
 
 void loop() {
@@ -171,13 +163,12 @@ void setup() {
   Serial.print("Connected to WiFi. IP address: ");
   Serial.println(WiFi.localIP());
   
-  // Initialize TCP & UART
-  tcpServer.begin();
-  uart.begin();
-  
-  // Start the bridge, it will automatically start the interfaces
-  bridge.begin();
-  
+  if (!tcpServer.begin() || uart.begin() != ESP_OK ||
+      bridge.begin() != Modbus::Bridge::SUCCESS) {
+    Serial.println("Bridge startup failed");
+    while (true) delay(1000);
+  }
+
   Serial.println("Modbus bridge initialized!");
 }
 
@@ -188,4 +179,4 @@ void loop() {
 }
 ```
 
-The bridge will automatically forward requests & responses in both directions.
+TCP requests for Unit IDs 1–247 go to the RTU bus. The Bridge returns the corresponding replies to TCP. [Unit ID 0 is rejected](../30-how-to-guides/302-modbus-bridge.md#bridge-configuration) to prevent a serial broadcast.

@@ -11,7 +11,7 @@ At the heart of EZModbus is the `Modbus::Frame` structure - a representation of 
 struct Frame {
     Modbus::MsgType type;           // REQUEST or RESPONSE
     Modbus::FunctionCode fc;        // Function code (READ_COILS, WRITE_REGISTER, etc.)
-    uint8_t slaveId;                // Device ID (1-247, up to 255 over TCP, or 0 for broadcast)
+    uint8_t slaveId;                // RTU 1–247 or 0 for broadcast writes. TCP 0–255.
     uint16_t regAddress;            // Starting register address
     uint16_t regCount;              // Number of registers/coils to read/write
     std::array<uint16_t, 125> data; // Register values or coil states (packed)
@@ -34,7 +34,7 @@ Think of a `Frame` as a bidirectional envelope for your Modbus communication. Fo
 
 Two aspects will make your life easier when manipulating `Frame` in Modbus client mode:
 
-* The library automatically “enriches” the response frame so it keeps all information from the initial request. That means `regAddress`, `regCount` & `data` will match your original request even if the Modbus spec doesn’t state so (depending on the case, some of these fields aren’t part of the raw Modbus message)
+* The Client restores the requested `regAddress` and `regCount` on every successful exchange, including Modbus exceptions. Read responses carry the returned values. Single writes echo the written value. Multiple-write acknowledgements, exceptions and synthetic broadcast acknowledgements have an empty payload (all zeros in `data`).
 * A response which is an exception will keep the original function code intact in the `fc` field. The `exceptionCode` field will hold the error code (illegal data address, slave device failure…). No need to flip bits to check if a response is an exception! Just check the value of the `exceptionCode` field: if it’s a regular response, it will be `NULL_EXCEPTION (= 0)` .
 
 The `Frame` structure eliminates the need to understand low-level Modbus protocol details like PDUs, ADUs, coil bit packing or byte ordering - EZModbus handles all of that for you behind the scenes, and hands you a ready-to-use object filled with proper data once the response is received.
@@ -60,7 +60,7 @@ Those methods will set the `data` field of the `Frame` structure from a value or
     * From a buffer: `packCoils(bool* buf, size_t len)`
     * In place: `packCoils(std::initializer_list<bool>)`
 
-Out of convenience, `packCoils` also include overloads for `uint16_t` in addition to `bool`, where any non-zero value will be considered as a `true` state.
+Both `packCoils` and `setCoils` accept `uint16_t` vectors and buffers. Any nonzero value is true. In a braced list use booleans, literal zeros and ones, or an explicit comparison such as `{value != 0}`.
 
 #### After `Frame` initialization
 
@@ -75,7 +75,7 @@ The types used for arguments are the same as the `packXXX()` methods.
 // From initializer list, in place
 Modbus::Frame request = {
     .type = Modbus::REQUEST,
-    .fc = Modbus::WRITE_REGISTER,
+    .fc = Modbus::WRITE_MULTIPLE_REGISTERS,
     .slaveId = 1,
     .regAddress = 100,
     .regCount = 4,
@@ -84,21 +84,21 @@ Modbus::Frame request = {
 
 // From a vector, in place
 std::vector<bool> coils = {true, false, true, true, false};
-Modbus::Frame request = {
+Modbus::Frame coilRequest = {
     .type = Modbus::REQUEST,
     .fc = Modbus::WRITE_MULTIPLE_COILS,
     .slaveId = 1,
     .regAddress = 20,
-    .regCount = coils.size(),
+    .regCount = static_cast<uint16_t>(coils.size()),
     .data = Modbus::packCoils(coils)
 };
 
 // From a buffer, after init
 uint16_t values[10] = {100, 101, 102, 103, 104, 105, 106, 107, 108, 109};
-Modbus::Frame request;
-request.setRegisters(values, (sizeof(values) / sizeof(values[0])));
-...
+if (!request.setRegisters(values, 10)) return;
 ```
+
+Check each setter before sending. A whole-buffer setter updates `regCount`. An empty vector or list clears it. A zero-length pointer call fails and leaves the previous payload intact. Writes at an offset leave the count unchanged.
 
 ### Reading frame data
 
@@ -157,27 +157,16 @@ bool buffer[10];
 size_t copied = coilResponse.getCoils(buffer, (sizeof(buffer) / sizeof(buffer[0])));
 ```
 
-!!! note
-    Technically, for registers it is possible to read/write the `data` field directly since they are not packed, but using those methods for both registers & coils will guarantee 100% validity of the data stored in the `Frame`, so they are recommended in all cases.
+## Frame data conversion
 
-## Frame data conversion (since v1.1.5)
-
-In addition to the raw register manipulation methods described above, EZModbus now provides high-level data conversion utilities that handle endianness and multi-word data types transparently. These are the **recommended** approach for working with complex data types.
-
-### Overview
-
-The conversion API allows you to work directly with common data types (`float`, `uint32_t`, `int32_t`, `uint16_t`, `int16_t`) without manually handling byte ordering or register splitting. This is especially useful when communicating with devices that store data in different endianness formats.
+Use typed setters and getters with the byte order in the device documentation. A setter returns the number of registers written, or zero on failure.
 
 ```cpp
-// Before: Manual approach with raw registers
-uint16_t buffer[2];
-ModbusCodec::floatToRegisters(123.45f, buffer);  // Legacy approach
-frame.setRegisters(buffer, 2);
-
-// After: Direct conversion with endianness control
-frame.clearData();  // Always clear before building a new frame
-frame.setFloat(123.45f, 0, Modbus::ByteOrder::CDAB);  // New approach since v1.1.5
+Modbus::Frame frame;
+if (frame.setFloat(123.45f, 0, Modbus::ByteOrder::CDAB) != 2) return;
 ```
+
+For a two-register Word handler, `ModbusCodec::floatToRegisters(value, out)` writes directly to the handler buffer. `ModbusCodec::registersToFloat(in)` reads it. Both use `ABCD`.
 
 ### Supported data types
 
@@ -212,7 +201,7 @@ namespace Modbus {
         // 32-bit (2 registers) - 4 bytes stored across 2 Modbus registers
         ABCD,        // Modbus: Reg0=[A][B] Reg1=[C][D] - big endian storage (default)
         CDAB,        // Modbus: Reg0=[C][D] Reg1=[A][B] - word swap (very common)
-        BADC,        // Modbus: Reg0=[B][A] Reg1=[D][C] - byte + word swap
+        BADC,        // Modbus: Reg0=[B][A] Reg1=[D][C] - byte swap within each word
         DCBA         // Modbus: Reg0=[D][C] Reg1=[B][A] - little endian storage
     };
 }
@@ -290,7 +279,7 @@ bool Frame::getInt16(int16_t& target, size_t regIndex, ByteOrder order) const;
 
 **Return value:** All getters return a boolean indicating success:
 
-- `true`: Value successfully extracted and written to the `result` parameter
+- `true`: Value successfully extracted and written to the `target` parameter
 - `false`: Error occurred (insufficient data, invalid register index, etc.)
 
 **Parameters:**

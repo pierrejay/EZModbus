@@ -20,7 +20,11 @@ The same examples as PlatformIO are available for IDF, with specific folders for
 * **`/tcp-server`**: Modbus TCP server
 * **`/bridge`**: Modbus RTU ↔ TCP bridge
 
-To run them, create an IDF project using files provided in the example (`CMakeLists.txt`, `main.cpp` & `WiFiSTA.hpp` helper class for TCP examples). You need to have imported the EZModbus library in your project's `components` first (see the [Installation](../10-getting-started/101-installation.md) section of this guide).
+Each example in `examples/esp-idf/` is a complete ESP-IDF project. The Component Manager fetches the published library version specified in `main/idf_component.yml`.
+
+To use a local checkout, including an unpublished release candidate, copy the example folder outside the repository and link the checkout as `components/ezmodbus` inside that copy. See [Installation](../10-getting-started/101-installation.md#manual-installation-alternative) for the component layout.
+
+From the example folder, select your chip (for example, `idf.py set-target esp32s3`) and run `idf.py build`.
 
 An additional example is available in `/rtu-client-server-loopback`: it runs an RTU `Client` & an RTU `Server` that communicate together between 2 different UART ports. It uses `UART_NUM_1` and `UART_NUM_2`, so the supplied example builds on ESP32, ESP32-S3 and ESP32-P4. ESP32-C6's LP-UART requires a different configuration and is not used by this example. It will allow you to test the basic features of the lib & communication, without any external Modbus device/app. To run this example, connect the two serial ports together in "loopback" mode, default pins (ESP32-S3 and ESP32-P4):
 

@@ -14,7 +14,11 @@
 #include "freertos/queue.h"
 
 #ifndef EZMODBUS_RTU_TASK_STACK_SIZE // RTU RX/TX task stack size (bytes)
-    #define EZMODBUS_RTU_TASK_STACK_SIZE 4096
+    #ifdef EZMODBUS_DEBUG
+        #define EZMODBUS_RTU_TASK_STACK_SIZE 6144
+    #else
+        #define EZMODBUS_RTU_TASK_STACK_SIZE 4096
+    #endif
 #endif
 
 
@@ -74,27 +78,30 @@ public:
     // CONSTRUCTOR & PUBLIC METHODS
     // ===================================================================================
 
-    explicit RTU(ModbusHAL::UART& uart, Modbus::Role role = Modbus::MASTER);
+    explicit RTU(ModbusHAL::UART& uart, Modbus::Role role = Modbus::MASTER,
+                 uint32_t responseMs = EZMODBUS_RESPONSE_TIMEOUT_MS);
     virtual ~RTU();
 
-    Result begin() override;
-    Result setSilenceTimeMs(uint32_t silenceTimeMs);
-    Result setSilenceTimeBaud(); 
-    Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId, TxResultCallback txCallback, void* ctx) override;
-    bool isReady() override;
-    void waitTxCallbackDone(void* ctx) override;
-    TaskHandle_t getRxTxTaskHandle();
+    [[nodiscard]] Result begin() override;
+    [[nodiscard]] Result setSilenceTimeMs(uint32_t silenceTimeMs);
+    [[nodiscard]] Result setSilenceTimeBaud();
+    [[nodiscard]] Result sendFrame(const Modbus::Frame& frame, uint32_t exchangeId) override;
+    TaskHandle_t getRxTxTaskHandle() override;
 
 private:
     // ===================================================================================
     // PRIVATE MEMBERS
     // ===================================================================================
 
+    void wakeExchange() override {
+        _exchanges.wake([this] { return postTaskEvent(TASK_WAKE_UP); });
+    }
+
     // Serial communication
     ModbusHAL::UART& _uartHAL;
-    std::atomic<uint32_t> _silenceTimeUs{0}; // Silence to observe between frames (RX + TX). Set by the API callers, read by the rxTxTask
+    std::atomic<uint32_t> _silenceOverrideUs{0}; // Zero tracks the live baud rate
     uint64_t _lastTxTimeUs = 0; // Last time a frame was sent (used to enforce the silence time for TX)
-    uint64_t _lastRxByteTimeUs = 0; // Last time bytes were pulled into _rxBuffer (frame-gap backstop, see rxTxTask)
+    uint64_t _lastRxByteTimeUs = 0; // Last RX activity, accounting for hardware idle detection
     std::atomic<uint32_t> _isInitialized{0}; // Read by the rxTxTask & the API callers
 
     // Data buffers & protection
@@ -103,10 +110,6 @@ private:
     std::array<uint8_t, ModbusCodec::RTU::MAX_FRAME_SIZE> _txBuf;
     ByteBuffer _txBuffer; // Linked to _txBuf
     Mutex _txMutex; // Protects access to _txBuffer
-    TxResultCallback _txResultCallback; // Stores callback to be called with TX result
-    void* _txCallbackCtx; // Stores context for TX callback
-    TxResultCallback _txCbFn = nullptr; // TX callback being called (slot already free) & its context,
-    void* _txCbCtx = nullptr;           // under _txMutex
     
     // Data processing
     // _rxEventQueue: UART event queue (only the handle, belongs to HAL layer). The rxTxTask waits
@@ -115,7 +118,7 @@ private:
     // added to / removed from a set)
     QueueHandle_t _rxEventQueue = nullptr;
     enum TaskEvent : int {
-        TASK_WAKE_UP = UART_EVENT_MAX,  // Wake up the task so that it checks _isInitialized
+        TASK_WAKE_UP = UART_EVENT_MAX,  // Wake the task for a queued request or shutdown
         TASK_TX_REQUEST                 // A frame is ready in _txBuffer
     };
     bool postTaskEvent(TaskEvent taskEvent);
@@ -130,7 +133,7 @@ private:
     void beginCleanup();
     void killRxTxTask();
     Result processReceivedFrame(const ByteBuffer& frameBytes);
-    Result updateUartIdleDetection();
+    Result setSilenceOverride(uint32_t us);
 
     // Utility methods for rxTxTask
     Result handleUartEvent(const uart_event_t& event);
@@ -141,6 +144,7 @@ private:
     // TASKS
     // ===================================================================================
 
+    void processNextEvent();
     static void rxTxTask(void* rtu);
     StaticTask_t _rxTxTaskBuffer;
     StackType_t _rxTxTaskStack[RXTX_TASK_STACK_SIZE];

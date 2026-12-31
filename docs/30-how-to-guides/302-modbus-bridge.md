@@ -17,10 +17,12 @@ The Bridge requires interfaces with complementary roles:
 
 * One interface must be configured as `CLIENT`/`MASTER`
 * The other interface must be configured as `SERVER`/`SLAVE`
-* Both interface are initialized by calling the bridge’s `begin()` method
+* Call `bridge.begin()` to initialize both interfaces
 * The roles determine the direction of request and response forwarding
 
-It relies on the same interface components as you would use for a client or server, so it works entirely in the background without polling or busy-waiting, efficiently utilizing system resources.
+The Bridge reserves the responder before starting either interface. An existing TCP responder or a busy callback registry prevents startup. If initialization fails, the Bridge releases its reservation. Interfaces that already started keep running. Retry `begin()` from the application task once the conflict is resolved.
+
+During startup the Bridge can return `SLAVE_DEVICE_BUSY` for routable unicast requests. It ignores broadcasts until ready.
 
 ## Implementation example
 
@@ -34,23 +36,31 @@ ModbusHAL::TCP  tcpServer(PORT);
 ModbusInterface::RTU rtuIface(uart, Modbus::CLIENT);  // RTU as master
 ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);  // TCP as slave
 
-// Initialize physical interfaces
-uart.begin();
-tcpServer.begin();
-
-// Create and initialize bridge
 Modbus::Bridge bridge(rtuIface, tcpIface);
-bridge.begin();
 
-// That's it! All communication now flows automatically
-// Your loop() can focus on other application tasks
+bool startBridge() {
+    return uart.begin() == ESP_OK && tcpServer.begin() &&
+           bridge.begin() == Modbus::Bridge::SUCCESS;
+}
 ```
 
 ## Bridge configuration
 
-When setting up a Modbus bridge to connect different networks, there are two critical concepts to understand:
+!!! warning "Use the Bridge as the only responder on its RTU server segment"
+    The Bridge listens to every valid slave address. Another slave’s FC05 or FC06 reply echoes the request, so the Bridge can forward the same write twice. On the RTU master side, the Bridge can talk to multiple slaves.
 
-* The bridge forwards **one request at a time** to the other side: Modbus is sequential, this is a limitation of the protocol itself, not specific to EZModbus. If several TCP clients use the bridge simultaneously, the requests received meanwhile wait their turn in a queue (`EZMODBUS_BRIDGE_QUEUE_SIZE`, 4 by default), broadcasts included. When the queue is full, they get a `SLAVE_DEVICE_BUSY` exception and can retry later. A broadcast expects no response, so it has no timeout: it ends once sent, and the queue waits meanwhile (e.g. up to 5 s while a TCP client interface reconnects). A client sends one request at a time on its connection: a second one, sent before the first is answered, gets `SLAVE_DEVICE_BUSY`. In RTU mode this should not happen since a multi-master topology is forbidden as per the Modbus specification (and not recommended anyway due to the RS485 half-duplex nature).
+The Bridge preserves the ID when forwarding. Its routing policy keeps [TCP Unit ID 0 and RTU broadcasts](../20-core-concepts/201-modbus-protocol-features.md#slave-ids-unit-ids-and-broadcasts) separate.
+
+| Incoming → outgoing | ID 0 | IDs 1–247 | IDs 248–255 |
+| --- | --- | --- | --- |
+| TCP → RTU | Exception `0x0A` | Forward | Exception `0x0A` |
+| TCP → TCP | Forward and relay the reply | Forward | Forward |
+| RTU → TCP | Ignore | Forward | Ignore |
+| RTU → RTU | Forward the broadcast write without replying | Forward | Ignore |
+
+For TCP → RTU, the Bridge rejects reads and writes to IDs 0 and 248–255 with `GATEWAY_PATH_UNAVAILABLE` (0x0A) before sending anything on the serial bus. For RTU → RTU, a broadcast write can affect every device on both serial segments.
+
+* Each admitted request borrows a relay and joins the same queue as local Clients. The Bridge yields to other requesters after each turn. The default pool holds five relays. A full pool or queue returns `SLAVE_DEVICE_BUSY` for addressed requests. Each TCP connection can have one open request.
 * When configuring the bridge, you must think from the perspective of your connection **relative to the host (microcontroller running EZModbus)**, not from the perspective of the device itself:
     * If you’re connecting to a Modbus slave device (like a sensor or actuator), that segment of your bridge must be configured as `MASTER`/`CLIENT`
     * If you’re connecting to a Modbus master device (like a PLC/SCADA system), that segment of your bridge must be configured as `SLAVE`/`SERVER`
@@ -73,17 +83,20 @@ ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);
 
 The Bridge answers on behalf of the device behind it when that device can't, as a Modbus gateway should:
 
-* `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` (0x0B) if the device doesn't answer within the bridge timeout (1 second by default), or answers a read with another quantity of values than requested
+* `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` (0x0B) if the device misses the downstream interface’s response deadline (1 second after transmission by default), returns an inconsistent read quantity or write echo, or the downstream TCP connection drops after transmission
 * `GATEWAY_PATH_UNAVAILABLE` (0x0A) if the request can't be forwarded at all (e.g. Unit ID above 247 towards RTU)
 
-The timeout can be set when creating the bridge (or globally with `EZMODBUS_BRIDGE_TIMEOUT_MS`). It must stay below the TCP transaction safety timeout (`EZMODBUS_TCP_TXN_SAFETY_TIMEOUT`, 5 s by default), otherwise `begin()` fails:
+Set the response deadline on the downstream interface.
 
 ```cpp
-Modbus::Bridge bridge(rtuIface, tcpIface, 500); // 500 ms timeout
+ModbusInterface::RTU rtuIface(uart, Modbus::MASTER, 500);
+ModbusInterface::TCP tcpIface(tcpServer, Modbus::SERVER);
+Modbus::Bridge bridge(tcpIface, rtuIface);
+Modbus::Client local(rtuIface, 1000);
 ```
 
-!!! note
-    Keep the bridge timeout above the response time of the slowest device, and below the timeout of the clients connecting to the bridge. Their timeout must also cover the time their request waits in the queue, behind the requests of the other clients. A request still unanswered when the TCP safety timeout expires gets no answer. Over RTU, the protocol has no transaction ID: a response is matched to the pending request by slave ID & function code only. A response arriving after its timeout is dropped if no request is pending, but taken as the answer to a pending request to the same device & function code.
+The TCP server safety timeout includes time in the queue and connection setup. One downstream TCP reconnect can take 5 seconds, the entire default safety interval. An expired upstream transaction can therefore receive no gateway exception. Configure the upstream budget to cover expected queueing, connection setup and the device response.
 
-!!! note
-    Like any application, destroy the bridge before its interfaces (see [Creating & destroying objects at runtime](../20-core-concepts/200-library-overview.md#creating-destroying-objects-at-runtime)).
+When the Bridge detects an upstream TCP disconnect or transaction expiry, it revokes any queued request for that transaction. The interface checks again after a downstream TCP reconnect. Once committed, a write may execute even if the upstream peer has gone away. RTU has no disconnect signal or transaction ID. Allow enough time for the complete operation before issuing another request.
+
+Destroy the Bridge on an application task before either interface. If the Bridge is destroyed with a request pending, or the TCP server receives a request without a responder, that request can remain unanswered. Further requests on the same connection receive `SLAVE_DEVICE_BUSY` until the transaction expires (five seconds by default).

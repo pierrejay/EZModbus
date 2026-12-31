@@ -32,6 +32,7 @@ nav:
     - Introduction: 10-getting-started/100-introduction.md
     - Installation: 10-getting-started/101-installation.md
     - Quick Start Guide: 10-getting-started/102-quick-start-guide.md
+    - Upgrading EZModbus: 10-getting-started/103-migration.md
   - Core Concepts:
     - Library overview: 20-core-concepts/200-library-overview.md
     - Modbus protocol features: 20-core-concepts/201-modbus-protocol-features.md

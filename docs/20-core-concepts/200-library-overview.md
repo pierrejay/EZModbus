@@ -14,19 +14,19 @@ Once initialized, the library handles all the low-level details:
 
 * **Dual-Mode Transport**
     * **Modbus RTU** over RS-485 via UART, optional DE/RE control
-    * **Modbus TCP** over WiFi/Ethernet/netif (ESP32), Ethernet (Pico + CH9120)
+    * **Modbus TCP** over ESP32 Wi-Fi or Ethernet
 * **Flexible Application Layer**
-    * **Client**: synchronous/blocking or asynchronous reads/writes with result trackers or callbacks
-    * **Server**: direct‐pointer or callback register access, automatic validation and exception handling
+    * **Client**: blocking reads and writes or asynchronous requests with a response callback
+    * **Server**: typed atomic cells or handlers on a fixed register map, automatic validation and exception handling
     * **Bridge**: link any two interfaces (RTU↔︎TCP, RTU↔︎RTU, TCP↔︎TCP) for transparent proxying
 * **Standards Compliance**
     * 3.5-character silent intervals for RTU, broadcast rules, exception code semantics
-    * Full coverage of all common Modbus Function Codes (0x01–0x10)
+    * Support for Modbus function codes 0x01–0x06, 0x0F and 0x10
 * **Memory Approach**
-    * Zero dynamic allocation by default
-    * Dynamic allocations optional: Server can use stack or controlled (no reallocations at runtime) heap storage for Modbus registers.
+    * Request queues and frame buffers have fixed capacity. See [memory requirements](../40-additional-resources/402-memory-and-system-resources.md) for driver and TCP startup allocations.
+    * The Server borrows a fixed Word table or a WordStore built at startup.
 * **Examples & Unity test suite**
-    * Native tests for codec
+    * Native tests for the codec, Exchange and Server
     * Hardware loopback tests for interface & application layers
 
 ## Namespaces & components
@@ -42,23 +42,22 @@ namespace Modbus {
     struct FrameMeta;               // Frame metadata (internal)
     struct Word;                    // Register abstraction (Server)
     
-    class IWordStore;               // Abstract register storage
-    class StaticWordStore<N>;       // Stack-based register storage
-    class DynamicWordStore;         // Heap-based register storage
-    
+    struct RequestInfo;             // Request metadata for Word handlers
+    template<size_t N> class WordStore; // Optional map built during startup
+
     enum RegisterType;              // COIL, DISCRETE_INPUT, HOLDING_REGISTER...
     enum FunctionCode;              // READ_COILS, WRITE_REGISTER...
     enum ExceptionCode;             // ILLEGAL_FUNCTION, SLAVE_DEVICE_BUSY...
     enum Role;                      // CLIENT/MASTER, SERVER/SLAVE
     
     namespace Debug { /* ... */ }   // Debug logging utilities
-    class Logger;                   // Safe log sink
+    class Logger;                   // Include <utils/ModbusLogger.hpp> for direct use
 }
 
 // Frame encoding/decoding
 namespace ModbusCodec {
-    namespace RTU { /* ... */ }     // RTU frame codec
-    namespace TCP { /* ... */ }     // TCP frame codec
+    class RTU;                      // RTU frame codec
+    class TCP;                      // TCP frame codec
 }
 
 // Transport layer management
@@ -91,5 +90,5 @@ namespace ModbusTypeDef {
 Usually, the HAL, interface & application objects live for the whole program and there is nothing to care about. If you create & destroy them at runtime, follow these rules:
 
 * Each layer must outlive the ones using it: destroy the applications (Client, Server, Bridge) first, then the interface, then the HAL. Objects declared in this order in the same scope are destroyed in the reverse order automatically.
-* A destructor waits until no background task uses the object anymore (callback running, frame being sent): up to several seconds during a TCP reconnection. A request still pending is aborted (best effort).
-* Never destroy an object from a callback (response, request handler, TX result or timeout), even another object's: hand the destruction over to an application task, without waiting for it. Nor while another task may still use it (e.g. sending requests).
+* Destroy a requester after its external calls have returned. Its destructor removes queued work and waits for an active callback. A committed transmission may continue. Interface destruction joins the task and can take several seconds during TCP connection setup.
+* Hand destruction to an application task. Never destroy components from a handler or callback.

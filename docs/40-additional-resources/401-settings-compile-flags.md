@@ -51,10 +51,6 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 
 ### ModbusServer.h
 
-* **`EZMODBUS_SERVER_MAX_WORD_SIZE`**
-    * Max Word size (# Modbus registers per Word)
-    * Default: 8
-
 * **`EZMODBUS_SERVER_MAX_INTERFACES`**
     * Maximum number of interfaces supported by multi-interface servers
     * Default: 2
@@ -66,31 +62,29 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 ### ModbusClient.h
 
 * **`EZMODBUS_CLIENT_REQ_TIMEOUT`**
-    * Timeout before aborting a request if no response received from server (ms)
-    * Default: 1000
+    * Default blocking Client budget in milliseconds, including time queued. Defaults to 1500.
+
+### ModbusInterface.hpp
+
+* **`EZMODBUS_RESPONSE_TIMEOUT_MS`**
+    * Default response deadline in milliseconds after TX. Defaults to 1000. Override with the third RTU or TCP constructor argument.
 
 ### ModbusBridge.hpp
 
-* **`EZMODBUS_BRIDGE_TIMEOUT_MS`**
-    * Timeout before the bridge replies a `GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND` exception if the device behind it doesn't answer (ms)
-    * Can also be set per bridge in its constructor
-    * Must be below `EZMODBUS_TCP_TXN_SAFETY_TIMEOUT`
-    * Default: 1000
 * **`EZMODBUS_BRIDGE_QUEUE_SIZE`**
-    * Requests waiting their turn while the bridge forwards one (#); beyond, `SLAVE_DEVICE_BUSY`
-    * Each one takes a frame (~270 bytes) in the bridge
-    * Default: 4
+    * The Bridge stores this many relays plus one. The default of 4 provides five relay slots at 304 bytes each on S3 and C6. The minimum setting is 1.
+    * The interface queue holds eight waiting requests shared by all Clients and Bridges. Increasing the relay count leaves this limit unchanged. A full queue returns `ERR_BUSY` to a local Client or `SLAVE_DEVICE_BUSY` to an addressed request through the Bridge.
 
 ### ModbusRTU.h
 
 * **`EZMODBUS_RTU_TASK_STACK_SIZE`**
     * Stack size of RTU task (bytes)
-    * Default: 4096
+    * Default: 4096, or 6144 if debug enabled
 
 ### ModbusTCP.h
 
 * **`EZMODBUS_TCP_TXN_SAFETY_TIMEOUT`**
-    * Timeout before closing a transaction after 1st message if no response from server or client (ms)
+    * TCP server safety interval for an unanswered request (ms)
     * Default: 5000
 * **`EZMODBUS_TCP_RXTX_TASK_STACK_SIZE`**
     * Stack size of TCP task (bytes)
@@ -150,7 +144,7 @@ For now, EZModbus doesn't provide config items editable directly via IDF's `menu
 * **`EZMODBUS_DEBUG`**
     * Enables Debug logs
     * Default: undefined = no logs (no value, just a flag)
-    * ESP-IDF: also set `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096` (see [Logging/debugging](404-logging-debugging.md))
+    * See [Logging/debugging](404-logging-debugging.md) for output settings and queue behavior.
 * **`EZMODBUS_MAX_DEBUG_MSG_SIZE`**
     * Max length of debug message including null terminator (char)
     * Default: 256 (minimum: 32)
